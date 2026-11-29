@@ -10,37 +10,47 @@ jobs:
       - name: Install build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential libncurses-dev zlib1g-dev gawk git gettext libssl-dev xsltproc rsync wget unzip python3 zstd jq curl
+          sudo apt-get install -y build-essential libncurses-dev zlib1g-dev gawk git gettext libssl-dev xsltproc rsync wget unzip python3 zstd jq curl aria2 upx-ucl
 
       - name: Download latest OpenWrt 24.10 ImageBuilder
         run: |
-          LATEST_2410=$(curl -s https://downloads.openwrt.org/releases/ | grep -oE '24\.10\.[0-9]+' | sort -V | tail -n 1)
+          LATEST_2410=$(curl -s --max-time 15 https://downloads.openwrt.org/releases/ | grep -oE '24\.10\.[0-9]+' | sort -V | tail -n 1)
+          LATEST_2410=${LATEST_2410:-24.10.8}
           echo "Detected OpenWrt version: $LATEST_2410"
           echo "OPENWRT_VER=$LATEST_2410" >> $GITHUB_ENV
-          BASE_URL="https://downloads.openwrt.org/releases/${LATEST_2410}/targets/ramips/mt7621"
           IB_PREFIX="openwrt-imagebuilder-${LATEST_2410}-ramips-mt7621.Linux-x86_64"
-          if wget -q "${BASE_URL}/${IB_PREFIX}.tar.zst"; then
-            tar --zstd -xf "${IB_PREFIX}.tar.zst"
-          else
-            wget -q "${BASE_URL}/${IB_PREFIX}.tar.xz"
-            tar -xf "${IB_PREFIX}.tar.xz"
-          fi
+          PRIMARY="https://downloads.openwrt.org/releases/${LATEST_2410}/targets/ramips/mt7621/${IB_PREFIX}.tar.zst"
+          MIRROR="https://mirror.aarnet.edu.au/pub/openwrt/releases/${LATEST_2410}/targets/ramips/mt7621/${IB_PREFIX}.tar.zst"
+          aria2c -x 8 -s 8 --timeout=20 --connect-timeout=15 --max-tries=3 -o "${IB_PREFIX}.tar.zst" "$PRIMARY" "$MIRROR"
+          tar --zstd -xf "${IB_PREFIX}.tar.zst"
 
-      - name: Fetch PassWall2, Xray-core & Argon theme
+      - name: Fetch PassWall2, UPX-compress Xray & Argon theme
         run: |
-          cd "openwrt-imagebuilder-${OPENWRT_VER}-ramips-mt7621.Linux-x86_64"
-          mkdir -p packages
-          curl -s https://api.github.com/repos/xiaorouji/openwrt-passwall2/releases/latest | jq -r '.assets[].browser_download_url' | grep -E "luci-app-passwall2_.*_all\.ipk" | xargs -r wget -q -P packages/
-          curl -s https://api.github.com/repos/xiaorouji/openwrt-passwall-packages/releases/latest | jq -r '.assets[].browser_download_url' | grep -E "mipsel_24kc\.ipk" | grep -E "(xray-core|chinadns-ng|dns2socks|tcping)" | xargs -r wget -q -P packages/
-          curl -s https://api.github.com/repos/jerrykuku/luci-theme-argon/releases/latest | jq -r '.assets[].browser_download_url' | grep -E "luci-theme-argon_.*_all\.ipk" | xargs -r wget -q -P packages/
+          IB_DIR="openwrt-imagebuilder-${OPENWRT_VER}-ramips-mt7621.Linux-x86_64"
+          mkdir -p "${IB_DIR}/packages" "${IB_DIR}/files/usr/bin" /tmp/xray_extract
+
+          # Download PassWall2, helper tools, and Argon theme
+          curl -s https://api.github.com/repos/xiaorouji/openwrt-passwall2/releases/latest | jq -r '.assets[].browser_download_url' | grep -E "luci-app-passwall2_.*_all\.ipk" | xargs -r wget -q -P "${IB_DIR}/packages/"
+          curl -s https://api.github.com/repos/xiaorouji/openwrt-passwall-packages/releases/latest | jq -r '.assets[].browser_download_url' | grep -E "mipsel_24kc\.ipk" | grep -E "(chinadns-ng|dns2socks|tcping)" | xargs -r wget -q -P "${IB_DIR}/packages/"
+          curl -s https://api.github.com/repos/jerrykuku/luci-theme-argon/releases/latest | jq -r '.assets[].browser_download_url' | grep -E "luci-theme-argon_.*_all\.ipk" | xargs -r wget -q -P "${IB_DIR}/packages/"
+
+          # Download xray-core ipk, extract binary, and UPX-compress it to fit 16MB flash
+          XRAY_URL=$(curl -s https://api.github.com/repos/xiaorouji/openwrt-passwall-packages/releases/latest | jq -r '.assets[].browser_download_url' | grep -E "xray-core_.*_mipsel_24kc\.ipk" | head -n 1)
+          wget -q -O /tmp/xray_extract/xray.ipk "$XRAY_URL"
+          cd /tmp/xray_extract
+          tar -xzf xray.ipk || ar x xray.ipk
+          tar -xf data.tar.*
+          upx --best --lzma usr/bin/xray
+          cp usr/bin/xray "${GITHUB_WORKSPACE}/${IB_DIR}/files/usr/bin/xray"
+          chmod +x "${GITHUB_WORKSPACE}/${IB_DIR}/files/usr/bin/xray"
+          ls -lh "${GITHUB_WORKSPACE}/${IB_DIR}/files/usr/bin/xray"
 
       - name: Add open Wi-Fi, LZ4 ZRAM & BBR first-boot script
         run: |
-          cd "openwrt-imagebuilder-${OPENWRT_VER}-ramips-mt7621.Linux-x86_64"
-          mkdir -p files/etc/uci-defaults
-          cat << 'EOF' > files/etc/uci-defaults/99-custom-init
+          IB_DIR="openwrt-imagebuilder-${OPENWRT_VER}-ramips-mt7621.Linux-x86_64"
+          mkdir -p "${IB_DIR}/files/etc/uci-defaults"
+          cat << 'EOF' > "${IB_DIR}/files/etc/uci-defaults/99-custom-init"
           #!/bin/sh
-          # Enable open Wi-Fi on 2.4GHz and 5GHz
           for radio in radio0 radio1; do
               uci -q get wireless.${radio} || continue
               uci set wireless.${radio}.country='MY'
@@ -53,25 +63,23 @@ jobs:
           uci commit wireless
           wifi reload
 
-          # Configure ZRAM with LZ4 compression
           uci set system.@system[0].zram_comp_algo='lz4'
           uci set system.@system[0].zram_size_mb='64'
           uci commit system
           /etc/init.d/zram restart
 
-          # Enable TCP BBR congestion control
           grep -q "net.ipv4.tcp_congestion_control=bbr" /etc/sysctl.conf || echo "net.ipv4.tcp_congestion_control=bbr" >> /etc/sysctl.conf
           grep -q "net.core.default_qdisc=fq" /etc/sysctl.conf || echo "net.core.default_qdisc=fq" >> /etc/sysctl.conf
           sysctl -p
           exit 0
           EOF
-          chmod +x files/etc/uci-defaults/99-custom-init
+          chmod +x "${IB_DIR}/files/etc/uci-defaults/99-custom-init"
 
       - name: Build firmware image
         run: |
           cd "openwrt-imagebuilder-${OPENWRT_VER}-ramips-mt7621.Linux-x86_64"
           make image PROFILE="xiaomi_mi-router-4a-gigabit" \
-            PACKAGES="luci luci-base luci-compat luci-lua-runtime luci-theme-argon -luci-theme-bootstrap dnsmasq-full -dnsmasq zram-swap kmod-lib-lz4 kmod-tcp-bbr xray-core luci-app-passwall2 kmod-nft-tproxy kmod-nft-socket coreutils-base64 coreutils-nohup curl ip-full luci-lib-jsonc resolveip unzip -v2ray-geoip -v2ray-geosite -geoview -ppp -ppp-mod-pppoe -odhcpd-ipv6only -odhcp6c -ip6tables -kmod-ip6tables" \
+            PACKAGES="luci luci-base luci-compat luci-lua-runtime luci-theme-argon -luci-theme-bootstrap -luci-proto-ppp -luci-proto-ipv6 dnsmasq-full -dnsmasq zram-swap kmod-lib-lz4 kmod-tcp-bbr luci-app-passwall2 kmod-nft-tproxy kmod-nft-socket coreutils-base64 coreutils-nohup curl ip-full luci-lib-jsonc resolveip unzip -v2ray-geoip -v2ray-geosite -geoview -ppp -ppp-mod-pppoe -odhcpd-ipv6only -odhcp6c -ip6tables -kmod-ip6tables" \
             FILES="files"
           ls -lh bin/targets/ramips/mt7621/*sysupgrade.bin
 
