@@ -20,22 +20,30 @@ jobs:
           echo "OPENWRT_VER=$LATEST_2410" >> $GITHUB_ENV
           IB_PREFIX="openwrt-imagebuilder-${LATEST_2410}-ramips-mt7621.Linux-x86_64"
           PRIMARY="https://downloads.openwrt.org/releases/${LATEST_2410}/targets/ramips/mt7621/${IB_PREFIX}.tar.zst"
-          MIRROR="https://mirror.aarnet.edu.au/pub/openwrt/releases/${LATEST_2410}/targets/ramips/mt7621/${IB_PREFIX}.tar.zst"
-          aria2c -x 8 -s 8 --timeout=20 --connect-timeout=15 --max-tries=3 -o "${IB_PREFIX}.tar.zst" "$PRIMARY" "$MIRROR"
+          aria2c -x 8 -s 8 --timeout=20 --connect-timeout=15 --max-tries=3 -o "${IB_PREFIX}.tar.zst" "$PRIMARY"
           tar --zstd -xf "${IB_PREFIX}.tar.zst"
 
       - name: Fetch PassWall2, UPX-compress Xray & Argon theme
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          set -e
           IB_DIR="openwrt-imagebuilder-${OPENWRT_VER}-ramips-mt7621.Linux-x86_64"
           mkdir -p "${IB_DIR}/packages" "${IB_DIR}/files/usr/bin" /tmp/xray_extract
+          AUTH_HEADER="Authorization: Bearer ${GH_TOKEN}"
 
-          # Download PassWall2, helper tools, and Argon theme
-          curl -s https://api.github.com/repos/xiaorouji/openwrt-passwall2/releases/latest | jq -r '.assets[].browser_download_url' | grep -E "luci-app-passwall2_.*_all\.ipk" | xargs -r wget -q -P "${IB_DIR}/packages/"
-          curl -s https://api.github.com/repos/xiaorouji/openwrt-passwall-packages/releases/latest | jq -r '.assets[].browser_download_url' | grep -E "mipsel_24kc\.ipk" | grep -E "(chinadns-ng|dns2socks|tcping)" | xargs -r wget -q -P "${IB_DIR}/packages/"
-          curl -s https://api.github.com/repos/jerrykuku/luci-theme-argon/releases/latest | jq -r '.assets[].browser_download_url' | grep -E "luci-theme-argon_.*_all\.ipk" | xargs -r wget -q -P "${IB_DIR}/packages/"
+          # Fetch release JSONs with authenticated GitHub token
+          PW2_JSON=$(curl -sfL -H "$AUTH_HEADER" https://api.github.com/repos/xiaorouji/openwrt-passwall2/releases/latest)
+          PWP_JSON=$(curl -sfL -H "$AUTH_HEADER" https://api.github.com/repos/xiaorouji/openwrt-passwall-packages/releases/latest)
+          ARGON_JSON=$(curl -sfL -H "$AUTH_HEADER" https://api.github.com/repos/jerrykuku/luci-theme-argon/releases/latest)
+
+          echo "$PW2_JSON" | jq -r '.assets[]?.browser_download_url' | grep -E "luci-app-passwall2_.*_all\.ipk$" | xargs -r wget -q -P "${IB_DIR}/packages/"
+          echo "$PWP_JSON" | jq -r '.assets[]?.browser_download_url' | grep -E "mipsel_24kc\.ipk$" | grep -E "(chinadns-ng|dns2socks|tcping)" | xargs -r wget -q -P "${IB_DIR}/packages/"
+          echo "$ARGON_JSON" | jq -r '.assets[]?.browser_download_url' | grep -E "luci-theme-argon_.*_all\.ipk$" | xargs -r wget -q -P "${IB_DIR}/packages/"
 
           # Download xray-core ipk, extract binary, and UPX-compress it to fit 16MB flash
-          XRAY_URL=$(curl -s https://api.github.com/repos/xiaorouji/openwrt-passwall-packages/releases/latest | jq -r '.assets[].browser_download_url' | grep -E "xray-core_.*_mipsel_24kc\.ipk" | head -n 1)
+          XRAY_URL=$(echo "$PWP_JSON" | jq -r '.assets[]?.browser_download_url' | grep -E "xray-core_.*_mipsel_24kc\.ipk$" | head -n 1)
+          echo "Downloading Xray from: $XRAY_URL"
           wget -q -O /tmp/xray_extract/xray.ipk "$XRAY_URL"
           cd /tmp/xray_extract
           tar -xzf xray.ipk || ar x xray.ipk
@@ -43,7 +51,7 @@ jobs:
           upx --best --lzma usr/bin/xray
           cp usr/bin/xray "${GITHUB_WORKSPACE}/${IB_DIR}/files/usr/bin/xray"
           chmod +x "${GITHUB_WORKSPACE}/${IB_DIR}/files/usr/bin/xray"
-          ls -lh "${GITHUB_WORKSPACE}/${IB_DIR}/files/usr/bin/xray"
+          ls -lh "${GITHUB_WORKSPACE}/${IB_DIR}/packages/" "${GITHUB_WORKSPACE}/${IB_DIR}/files/usr/bin/xray"
 
       - name: Add open Wi-Fi, LZ4 ZRAM & BBR first-boot script
         run: |
