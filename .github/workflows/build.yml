@@ -23,20 +23,44 @@ jobs:
           aria2c -x 8 -s 8 --timeout=20 --connect-timeout=15 --max-tries=3 -o "${IB_PREFIX}.tar.zst" "$PRIMARY"
           tar --zstd -xf "${IB_PREFIX}.tar.zst"
 
-      - name: Configure PassWall 24.10 feed, UPX-compress Xray & fetch Vantage theme
+      - name: Fetch PassWall2, UPX-repack Xray IPK & fetch Vantage theme
         run: |
           set -e
           IB_DIR="openwrt-imagebuilder-${OPENWRT_VER}-ramips-mt7621.Linux-x86_64"
-          mkdir -p "${IB_DIR}/packages" "${IB_DIR}/files/usr/bin" /tmp/xray_extract
-
-          # 1. Add official OpenWrt PassWall 24.10 package feeds to ImageBuilder
+          mkdir -p "${IB_DIR}/packages" /tmp/xray_repack
           PW_BASE="https://master.dl.sourceforge.net/project/openwrt-passwall-build/releases/packages-24.10/mipsel_24kc"
-          echo "src/gz passwall_luci ${PW_BASE}/passwall_luci" >> "${IB_DIR}/repositories.conf"
-          echo "src/gz passwall_packages ${PW_BASE}/passwall_packages" >> "${IB_DIR}/repositories.conf"
-          # Disable signature check for third-party PassWall feed
-          sed -i 's/^option check_signature/# option check_signature/' "${IB_DIR}/repositories.conf"
 
-          # 2. Fetch exact luci-theme-vantage .ipk
+          # 1. Fetch luci-app-passwall2 directly from passwall_luci feed
+          PW2_IPK=$(curl -sL "${PW_BASE}/passwall_luci/Packages" | awk '/^Package: luci-app-passwall2$/,/^Filename:/ {if ($1=="Filename:") print $2}' | head -n 1)
+          echo "PassWall2 IPK: $PW2_IPK"
+          wget -q -P "${IB_DIR}/packages/" "${PW_BASE}/passwall_luci/${PW2_IPK}"
+
+          # 2. Fetch helper packages from passwall_packages feed
+          PWP_INDEX=$(curl -sL "${PW_BASE}/passwall_packages/Packages")
+          for pkg in chinadns-ng dns2socks tcping; do
+            PKG_FILE=$(echo "$PWP_INDEX" | awk -v p="$pkg" '$0 == "Package: " p, /^Filename:/ {if ($1=="Filename:") print $2}' | head -n 1)
+            if [ -n "$PKG_FILE" ]; then
+              echo "Helper IPK ($pkg): $PKG_FILE"
+              wget -q -P "${IB_DIR}/packages/" "${PW_BASE}/passwall_packages/${PKG_FILE}"
+            fi
+          done
+
+          # 3. Download xray-core .ipk, UPX-compress binary, and repack as valid .ipk for opkg
+          XRAY_IPK=$(echo "$PWP_INDEX" | awk '/^Package: xray-core$/,/^Filename:/ {if ($1=="Filename:") print $2}' | head -n 1)
+          echo "Xray IPK: $XRAY_IPK"
+          wget -q -O /tmp/xray_repack/orig.ipk "${PW_BASE}/passwall_packages/${XRAY_IPK}"
+          cd /tmp/xray_repack
+          mkdir -p extract data_dir control_dir
+          tar -xzf orig.ipk -C extract 2>/dev/null || (cd extract && ar x ../orig.ipk)
+          tar -xf extract/data.tar.* -C data_dir
+          tar -xf extract/control.tar.* -C control_dir
+          upx --best --lzma data_dir/usr/bin/xray
+          tar -czf data.tar.gz -C data_dir .
+          tar -czf control.tar.gz -C control_dir .
+          echo "2.0" > debian-binary
+          tar -czf "${GITHUB_WORKSPACE}/${IB_DIR}/packages/${XRAY_IPK}" debian-binary control.tar.gz data.tar.gz
+
+          # 4. Fetch exact luci-theme-vantage .ipk
           VANTAGE_TAG=$(curl -sL "https://github.com/anothaDev/luci-theme-vantage/releases" | grep -oE '/anothaDev/luci-theme-vantage/releases/tag/[^"/?#]+' | head -n 1 | awk -F'/' '{print $NF}')
           VANTAGE_PATH=$(curl -sL "https://github.com/anothaDev/luci-theme-vantage/releases/expanded_assets/${VANTAGE_TAG}" | grep -oE '/anothaDev/luci-theme-vantage/releases/download/[^"]+/luci-theme-vantage_[^"]+_all\.ipk' | head -n 1)
           if [ -n "$VANTAGE_PATH" ]; then
@@ -48,17 +72,7 @@ jobs:
             echo "VANTAGE_PKG=" >> $GITHUB_ENV
           fi
 
-          # 3. Download xray-core .ipk from PassWall 24.10 feed and UPX-compress it to fit 16MB flash
-          XRAY_IPK=$(curl -sL "${PW_BASE}/passwall_packages/Packages" | awk '/^Package: xray-core$/,/^Filename:/ {if ($1=="Filename:") print $2}' | head -n 1)
-          echo "Xray IPK filename: $XRAY_IPK"
-          wget -q -O /tmp/xray_extract/xray.ipk "${PW_BASE}/passwall_packages/${XRAY_IPK}"
-          cd /tmp/xray_extract
-          tar -xzf xray.ipk || ar x xray.ipk
-          tar -xf data.tar.*
-          upx --best --lzma usr/bin/xray
-          cp usr/bin/xray "${GITHUB_WORKSPACE}/${IB_DIR}/files/usr/bin/xray"
-          chmod +x "${GITHUB_WORKSPACE}/${IB_DIR}/files/usr/bin/xray"
-          ls -lh "${GITHUB_WORKSPACE}/${IB_DIR}/packages/" "${GITHUB_WORKSPACE}/${IB_DIR}/files/usr/bin/xray"
+          ls -lh "${GITHUB_WORKSPACE}/${IB_DIR}/packages/"
 
       - name: Add open Wi-Fi, Vantage theme, LZ4 ZRAM & BBR first-boot script
         run: |
@@ -104,7 +118,7 @@ jobs:
         run: |
           cd "openwrt-imagebuilder-${OPENWRT_VER}-ramips-mt7621.Linux-x86_64"
           make image PROFILE="xiaomi_mi-router-4a-gigabit" \
-            PACKAGES="luci luci-base luci-compat luci-lua-runtime ${VANTAGE_PKG} -luci-proto-ppp -luci-proto-ipv6 dnsmasq-full -dnsmasq zram-swap kmod-lib-lz4 kmod-tcp-bbr luci-app-passwall2 kmod-nft-tproxy kmod-nft-socket coreutils-base64 coreutils-nohup curl ip-full luci-lib-jsonc resolveip unzip -v2ray-geoip -v2ray-geosite -geoview -ppp -ppp-mod-pppoe -odhcpd-ipv6only -odhcp6c -ip6tables -kmod-ip6tables" \
+            PACKAGES="luci luci-base luci-compat luci-lua-runtime ${VANTAGE_PKG} -luci-proto-ppp -luci-proto-ipv6 dnsmasq-full -dnsmasq zram-swap kmod-lib-lz4 kmod-tcp-bbr xray-core luci-app-passwall2 kmod-nft-tproxy kmod-nft-socket coreutils-base64 coreutils-nohup curl ip-full luci-lib-jsonc resolveip unzip -v2ray-geoip -v2ray-geosite -geoview -ppp -ppp-mod-pppoe -odhcpd-ipv6only -odhcp6c -ip6tables -kmod-ip6tables" \
             FILES="files"
           ls -lh bin/targets/ramips/mt7621/*sysupgrade.bin
 
