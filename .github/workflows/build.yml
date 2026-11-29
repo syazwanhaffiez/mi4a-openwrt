@@ -39,13 +39,13 @@ jobs:
           [ "$DOWNLOADED" -eq 1 ]
           tar --zstd -xf "${IB_PREFIX}.tar.zst"
 
-      - name: Fetch PassWall 2 (trimmed) and Xray-core (softfloat, UPX)
+      - name: Fetch PassWall 2 (heavily trimmed) and Xray-core (softfloat, UPX)
         run: |
           set -e
           IB_ABS="${GITHUB_WORKSPACE}/openwrt-imagebuilder-${OPENWRT_VER}-ramips-mt7621.Linux-x86_64"
           mkdir -p "${IB_ABS}/files/usr/bin" /tmp/pw2_ext /tmp/xray_ext
 
-          # 1. Fetch latest luci-app-passwall2 and trim non-essential files
+          # 1. Fetch latest luci-app-passwall2 and strip large unused files
           PW2_BASE="https://downloads.sourceforge.net/project/openwrt-passwall-build/releases/packages-24.10/mipsel_24kc/passwall2"
           curl -fsSL --retry 4 --retry-all-errors --retry-delay 2 "${PW2_BASE}/Packages.gz" -o /tmp/pw2_Packages.gz
           PW2_IPK=$(zcat /tmp/pw2_Packages.gz | tr -d '\r' | grep -E "^Filename: .*luci-app-passwall2_.*\.ipk$" | head -n 1 | awk '{print $2}')
@@ -60,13 +60,26 @@ jobs:
             cd /tmp/pw2_ext
             tar -xzf /tmp/pw2.ipk 2>/dev/null || ar x /tmp/pw2.ipk
             tar -xf data.tar.* -C "${IB_ABS}/files/"
+
+            # Remove server mode, translations, menus, rules, and unused client/protocol files
             rm -rf \
               "${IB_ABS}/files/usr/lib/lua/luci/model/cbi/passwall2/server" \
               "${IB_ABS}/files/usr/lib/lua/luci/view/passwall2/server" \
               "${IB_ABS}/files/usr/lib/lua/luci/i18n" \
               "${IB_ABS}/files/usr/share/luci/menu.d" \
               "${IB_ABS}/files/usr/share/passwall2/rules" \
+              "${IB_ABS}/files/usr/share/passwall2/domains" \
+              "${IB_ABS}/files/usr/share/passwall2/geoip" \
+              "${IB_ABS}/files/usr/share/passwall2/geosite" \
               2>/dev/null || true
+
+            find "${IB_ABS}/files" -type f \( \
+              -name "*sing-box*" -o -name "*hysteria*" -o -name "*naive*" -o \
+              -name "*tuic*" -o -name "*shadowsocks*" -o -name "*ss_rust*" -o \
+              -name "*ssr*" -o -name "*trojan*" -o -name "*v2ray*" -o \
+              -name "*qrcode*" -o -name "*faq*" -o -name "*link_share*" \
+            \) -delete 2>/dev/null || true
+
             rm -f \
               "${IB_ABS}/files/etc/config/passwall2_server" \
               "${IB_ABS}/files/etc/init.d/passwall2_server" \
@@ -74,22 +87,8 @@ jobs:
               "${IB_ABS}/files/usr/lib/lua/luci/passwall2/server_app.lua" \
               "${IB_ABS}/files/usr/share/passwall2/iptables.sh" \
               "${IB_ABS}/files/usr/share/passwall2/subscribe.lua" \
-              "${IB_ABS}/files/usr/lib/lua/luci/view/passwall2/node_list/link_share_man.htm" \
-              "${IB_ABS}/files/www/luci-static/resources/qrcode.min.js" \
-              "${IB_ABS}/files/usr/lib/lua/luci/view/passwall2/global/faq.htm" \
-              "${IB_ABS}/files/usr/lib/lua/luci/model/cbi/passwall2/client/type/sing-box.lua" \
-              "${IB_ABS}/files/usr/lib/lua/luci/model/cbi/passwall2/client/type/hysteria2.lua" \
-              "${IB_ABS}/files/usr/lib/lua/luci/model/cbi/passwall2/client/type/naive.lua" \
-              "${IB_ABS}/files/usr/lib/lua/luci/model/cbi/passwall2/client/type/tuic.lua" \
-              "${IB_ABS}/files/usr/lib/lua/luci/model/cbi/passwall2/client/type/ss.lua" \
-              "${IB_ABS}/files/usr/lib/lua/luci/model/cbi/passwall2/client/type/ss-rust.lua" \
-              "${IB_ABS}/files/usr/lib/lua/luci/model/cbi/passwall2/client/type/ssr.lua" \
-              "${IB_ABS}/files/usr/lib/lua/luci/passwall2/util_sing-box.lua" \
-              "${IB_ABS}/files/usr/lib/lua/luci/passwall2/util_hysteria2.lua" \
-              "${IB_ABS}/files/usr/lib/lua/luci/passwall2/util_naiveproxy.lua" \
-              "${IB_ABS}/files/usr/lib/lua/luci/passwall2/util_tuic.lua" \
-              "${IB_ABS}/files/usr/lib/lua/luci/passwall2/util_shadowsocks.lua" \
               2>/dev/null || true
+
             find "${IB_ABS}/files" -type f -name "*.sh" -exec chmod +x {} + 2>/dev/null || true
           )
 
@@ -114,6 +113,10 @@ jobs:
             upx -t "${IB_ABS}/files/usr/bin/xray"
             ls -lh "${IB_ABS}/files/usr/bin/xray"
           )
+
+          echo "Staged files total size:"
+          du -sh "${IB_ABS}/files"
+          du -sh "${IB_ABS}/files/usr/lib/lua/luci" "${IB_ABS}/files/usr/share/passwall2" 2>/dev/null || true
 
       - name: Add first-boot setup script (ZRAM LZ4, MY NTP/TZ, open WiFi, blank root password)
         run: |
