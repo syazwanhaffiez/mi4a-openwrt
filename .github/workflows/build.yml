@@ -28,37 +28,37 @@ jobs:
           set -e
           IB_DIR="openwrt-imagebuilder-${OPENWRT_VER}-ramips-mt7621.Linux-x86_64"
           mkdir -p "${IB_DIR}/packages" "${IB_DIR}/files" /tmp/xray_repack /tmp/vantage_extract
-          PW_BASE="https://master.dl.sourceforge.net/project/openwrt-passwall-build/releases/packages-24.10/mipsel_24kc"
+          SF_ROOT="https://master.dl.sourceforge.net/project/openwrt-passwall-build/releases/packages-24.10"
 
-          # 1. Fetch passwall_luci index and download luci-app-passwall2 directly into local packages/
-          if curl -sfL "${PW_BASE}/passwall_luci/Packages.gz" -o /tmp/pwl_Packages.gz; then
+          # 1. Fetch passwall_luci (architecture-independent _all.ipk folder)
+          if curl -sfL "${SF_ROOT}/passwall_luci/Packages.gz" -o /tmp/pwl_Packages.gz; then
             PWL_INDEX=$(zcat /tmp/pwl_Packages.gz)
           else
-            PWL_INDEX=$(curl -sfL "${PW_BASE}/passwall_luci/Packages")
+            PWL_INDEX=$(curl -sfL "${SF_ROOT}/passwall_luci/Packages")
           fi
           PW2_IPK=$(echo "$PWL_INDEX" | grep -A 20 "^Package: luci-app-passwall2$" | grep -m 1 "^Filename:" | awk '{print $2}')
           echo "PassWall2 IPK: $PW2_IPK"
-          curl -fL -o "${IB_DIR}/packages/${PW2_IPK}" "${PW_BASE}/passwall_luci/${PW2_IPK}"
+          curl -fL -o "${IB_DIR}/packages/${PW2_IPK}" "${SF_ROOT}/passwall_luci/${PW2_IPK}"
 
-          # 2. Fetch passwall_packages index and download helpers + xray-core
-          if curl -sfL "${PW_BASE}/passwall_packages/Packages.gz" -o /tmp/pwp_Packages.gz; then
+          # 2. Fetch passwall_packages (mipsel_24kc folder)
+          if curl -sfL "${SF_ROOT}/mipsel_24kc/passwall_packages/Packages.gz" -o /tmp/pwp_Packages.gz; then
             PWP_INDEX=$(zcat /tmp/pwp_Packages.gz)
           else
-            PWP_INDEX=$(curl -sfL "${PW_BASE}/passwall_packages/Packages")
+            PWP_INDEX=$(curl -sfL "${SF_ROOT}/mipsel_24kc/passwall_packages/Packages")
           fi
 
           for pkg in chinadns-ng dns2socks tcping; do
             PKG_FILE=$(echo "$PWP_INDEX" | grep -A 20 "^Package: ${pkg}$" | grep -m 1 "^Filename:" | awk '{print $2}')
             if [ -n "$PKG_FILE" ]; then
               echo "Helper IPK ($pkg): $PKG_FILE"
-              curl -fL -o "${IB_DIR}/packages/${PKG_FILE}" "${PW_BASE}/passwall_packages/${PKG_FILE}"
+              curl -fL -o "${IB_DIR}/packages/${PKG_FILE}" "${SF_ROOT}/mipsel_24kc/passwall_packages/${PKG_FILE}"
             fi
           done
 
           # 3. Download xray-core .ipk, UPX-compress binary, and repack as valid .ipk for opkg
           XRAY_IPK=$(echo "$PWP_INDEX" | grep -A 20 "^Package: xray-core$" | grep -m 1 "^Filename:" | awk '{print $2}')
           echo "Xray IPK: $XRAY_IPK"
-          curl -fL -o /tmp/xray_repack/orig.ipk "${PW_BASE}/passwall_packages/${XRAY_IPK}"
+          curl -fL -o /tmp/xray_repack/orig.ipk "${SF_ROOT}/mipsel_24kc/passwall_packages/${XRAY_IPK}"
           cd /tmp/xray_repack
           mkdir -p extract data_dir control_dir
           tar -xzf orig.ipk -C extract 2>/dev/null || (cd extract && ar x ../orig.ipk)
