@@ -23,11 +23,11 @@ jobs:
           aria2c -x 8 -s 8 --timeout=20 --connect-timeout=15 --max-tries=3 -o "${IB_PREFIX}.tar.zst" "$PRIMARY"
           tar --zstd -xf "${IB_PREFIX}.tar.zst"
 
-      - name: Fetch PassWall2, UPX-repack Xray IPK & bundle Vantage theme
+      - name: Fetch PassWall2, UPX-repack Xray & Geoview IPKs & bundle Vantage theme
         run: |
           set -e
           IB_DIR="openwrt-imagebuilder-${OPENWRT_VER}-ramips-mt7621.Linux-x86_64"
-          mkdir -p "${IB_DIR}/packages" "${IB_DIR}/files" /tmp/xray_repack /tmp/vantage_extract
+          mkdir -p "${IB_DIR}/packages" "${IB_DIR}/files" /tmp/vantage_extract
           PW_BASE="https://master.dl.sourceforge.net/project/openwrt-passwall-build/releases/packages-24.10/mipsel_24kc"
 
           # 1. Fetch passwall2/Packages.gz and download luci-app-passwall2
@@ -49,21 +49,29 @@ jobs:
             fi
           done
 
-          # 3. Download xray-core .ipk, UPX-compress binary, and repack as valid .ipk for opkg
-          XRAY_IPK=$(echo "$PWP_INDEX" | grep -E "^Filename: .*xray-core_.*\.ipk$" | head -n 1 | awk '{print $2}')
-          echo "Xray IPK: $XRAY_IPK"
-          [ -n "$XRAY_IPK" ]
-          curl -fL -o /tmp/xray_repack/orig.ipk "${PW_BASE}/passwall_packages/${XRAY_IPK}"
-          cd /tmp/xray_repack
-          mkdir -p extract data_dir control_dir
-          tar -xzf orig.ipk -C extract 2>/dev/null || (cd extract && ar x ../orig.ipk)
-          tar -xf extract/data.tar.* -C data_dir
-          tar -xf extract/control.tar.* -C control_dir
-          upx --best --lzma data_dir/usr/bin/xray
-          tar -czf data.tar.gz -C data_dir .
-          tar -czf control.tar.gz -C control_dir .
-          echo "2.0" > debian-binary
-          tar -czf "${GITHUB_WORKSPACE}/${IB_DIR}/packages/${XRAY_IPK}" debian-binary control.tar.gz data.tar.gz
+          # 3. Helper function to download, UPX-compress binaries inside, and repack .ipk
+          repack_upx_ipk() {
+            PKG_NAME="$1"
+            BIN_PATH="$2"
+            IPK_FILE=$(echo "$PWP_INDEX" | grep -E "^Filename: .*${PKG_NAME}_.*\.ipk$" | head -n 1 | awk '{print $2}')
+            echo "${PKG_NAME} IPK: ${IPK_FILE}"
+            [ -n "$IPK_FILE" ]
+            WORK_DIR="/tmp/repack_${PKG_NAME}"
+            mkdir -p "${WORK_DIR}/extract" "${WORK_DIR}/data_dir" "${WORK_DIR}/control_dir"
+            curl -fL -o "${WORK_DIR}/orig.ipk" "${PW_BASE}/passwall_packages/${IPK_FILE}"
+            cd "${WORK_DIR}"
+            tar -xzf orig.ipk -C extract 2>/dev/null || (cd extract && ar x ../orig.ipk)
+            tar -xf extract/data.tar.* -C data_dir
+            tar -xf extract/control.tar.* -C control_dir
+            upx --best --lzma "data_dir/${BIN_PATH}"
+            tar -czf data.tar.gz -C data_dir .
+            tar -czf control.tar.gz -C control_dir .
+            echo "2.0" > debian-binary
+            tar -czf "${GITHUB_WORKSPACE}/${IB_DIR}/packages/${IPK_FILE}" debian-binary control.tar.gz data.tar.gz
+          }
+
+          repack_upx_ipk "xray-core" "usr/bin/xray"
+          repack_upx_ipk "geoview" "usr/bin/geoview"
 
           # 4. Download luci-theme-vantage .ipk and extract into rootfs overlay (files/)
           VANTAGE_TAG=$(curl -sL "https://github.com/anothaDev/luci-theme-vantage/releases" | grep -oE '/anothaDev/luci-theme-vantage/releases/tag/[^"/?#]+' | head -n 1 | awk -F'/' '{print $NF}')
@@ -123,7 +131,7 @@ jobs:
         run: |
           cd "openwrt-imagebuilder-${OPENWRT_VER}-ramips-mt7621.Linux-x86_64"
           make image PROFILE="xiaomi_mi-router-4a-gigabit" \
-            PACKAGES="luci luci-base luci-compat luci-lua-runtime -luci-proto-ppp -luci-proto-ipv6 dnsmasq-full -dnsmasq zram-swap kmod-lib-lz4 kmod-tcp-bbr xray-core luci-app-passwall2 kmod-nft-tproxy kmod-nft-socket coreutils-base64 coreutils-nohup curl ip-full luci-lib-jsonc resolveip unzip -v2ray-geoip -v2ray-geosite -geoview -ppp -ppp-mod-pppoe -odhcpd-ipv6only -odhcp6c -ip6tables -kmod-ip6tables" \
+            PACKAGES="luci luci-base luci-compat luci-lua-runtime -luci-proto-ppp -luci-proto-ipv6 dnsmasq-full -dnsmasq zram-swap kmod-lib-lz4 kmod-tcp-bbr xray-core geoview luci-app-passwall2 kmod-nft-tproxy kmod-nft-socket coreutils-base64 coreutils-nohup curl ip-full luci-lib-jsonc resolveip unzip -v2ray-geoip -v2ray-geosite -ppp -ppp-mod-pppoe -odhcpd-ipv6only -odhcp6c -ip6tables -kmod-ip6tables" \
             FILES="files"
           ls -lh bin/targets/ramips/mt7621/*sysupgrade.bin
 
