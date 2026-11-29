@@ -66,6 +66,8 @@ jobs:
               "${IB_ABS}/files/usr/share/ucitrack/luci-app-passwall2-server.json" \
               "${IB_ABS}/files/usr/lib/lua/luci/passwall2/server_app.lua" \
               "${IB_ABS}/files/usr/share/passwall2/iptables.sh" \
+              "${IB_ABS}/files/usr/share/passwall2/subscribe.lua" \
+              "${IB_ABS}/files/usr/lib/lua/luci/view/passwall2/node_list/link_share_man.htm" \
               "${IB_ABS}/files/www/luci-static/resources/qrcode.min.js" \
               "${IB_ABS}/files/usr/lib/lua/luci/view/passwall2/global/faq.htm" \
               "${IB_ABS}/files/usr/lib/lua/luci/model/cbi/passwall2/client/type/sing-box.lua" \
@@ -169,7 +171,7 @@ jobs:
         run: |
           cd "openwrt-imagebuilder-${OPENWRT_VER}-ramips-mt7621.Linux-x86_64"
           make image PROFILE="xiaomi_mi-router-4a-gigabit" \
-            PACKAGES="opkg uhttpd uhttpd-mod-ubus uclient-fetch libustream-mbedtls luci-app-firewall luci-base luci-compat luci-lua-runtime luci-mod-admin-full -luci-app-package-manager -luci-proto-ppp -luci-proto-ipv6 -wpad-basic-mbedtls wpad-mini dnsmasq-full -dnsmasq zram-swap kmod-lib-lz4 kmod-tcp-bbr kmod-nft-tproxy kmod-nft-socket ip-tiny libuci-lua lua luci-lib-jsonc resolveip wireless-regdb -ca-bundle -kmod-crypto-des -iwinfo -libiwinfo -libiwinfo-data -rpcd-mod-iwinfo -odhcpd -odhcpd-ipv6only -getrandom -urandom-seed -urngd -logd -ubi-utils -ppp -ppp-mod-pppoe -kmod-ppp -kmod-pppoe -odhcp6c -ip6tables -kmod-ip6tables" \
+            PACKAGES="opkg uhttpd uhttpd-mod-ubus -uclient-fetch -libustream-mbedtls luci-app-firewall luci-base luci-compat luci-lua-runtime luci-mod-admin-full -luci-app-package-manager -luci-proto-ppp -luci-proto-ipv6 -wpad-basic-mbedtls wpad-mini dnsmasq-full -dnsmasq zram-swap kmod-lib-lz4 kmod-tcp-bbr kmod-nft-tproxy kmod-nft-socket ip-tiny libuci-lua lua luci-lib-jsonc resolveip wireless-regdb -ca-bundle -kmod-crypto-des -iwinfo -libiwinfo -libiwinfo-data -rpcd-mod-iwinfo -odhcpd -odhcpd-ipv6only -getrandom -urandom-seed -urngd -logd -ubi-utils -ppp -ppp-mod-pppoe -kmod-ppp -kmod-pppoe -odhcp6c -ip6tables -kmod-ip6tables" \
             FILES="files"
           ls -lh bin/targets/ramips/mt7621/*sysupgrade.bin
 
