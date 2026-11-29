@@ -1,4 +1,4 @@
-name: Build Mi Router 4A Gigabit OpenWrt Image
+name: Build Mi Router 4A Gigabit OpenWrt 24.10
 
 on:
   workflow_dispatch:
@@ -12,7 +12,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y build-essential libncurses-dev zlib1g-dev gawk git gettext libssl-dev xsltproc rsync wget unzip python3 zstd jq curl aria2 upx-ucl
 
-      - name: Download OpenWrt ImageBuilder (with retry and fallback)
+      - name: Download OpenWrt 24.10 ImageBuilder (with retry and fallback)
         run: |
           set -e
           VER=$(curl -s --max-time 15 https://downloads.openwrt.org/releases/ | grep -oE '24\.10\.[0-9]+' | sort -V | tail -n 1 || true)
@@ -39,7 +39,7 @@ jobs:
           [ "$DOWNLOADED" -eq 1 ]
           tar --zstd -xf "${IB_PREFIX}.tar.zst"
 
-      - name: Fetch PassWall2 (trimmed overlay), Xray (UPX-packed), tcping & Vantage theme
+      - name: Fetch PassWall2 (trimmed for VLESS), UPX Xray & Vantage theme
         run: |
           set -e
           IB_ABS="${GITHUB_WORKSPACE}/openwrt-imagebuilder-${OPENWRT_VER}-ramips-mt7621.Linux-x86_64"
@@ -57,6 +57,7 @@ jobs:
             cd /tmp/pw2_extract
             tar -xzf pw2.ipk 2>/dev/null || ar x pw2.ipk
             tar -xf data.tar.* -C "${IB_ABS}/files/"
+            # Trim non-English translations, server daemon, and unused non-Xray protocol helpers
             rm -f "${IB_ABS}/files/usr/lib/lua/luci/i18n/passwall2."*.lmo
             rm -f "${IB_ABS}/files/etc/init.d/passwall2_server"
             find "${IB_ABS}/files/usr/share/passwall2" -maxdepth 1 -type f \
@@ -64,16 +65,9 @@ jobs:
               -delete 2>/dev/null || true
           )
 
-          # 2. Fetch passwall_packages/Packages.gz for tcping & xray-core
+          # 2. Fetch passwall_packages/Packages.gz for xray-core and UPX-pack binary
           curl -sfL --retry 4 --retry-all-errors --retry-delay 2 "${PW_BASE}/passwall_packages/Packages.gz" -o /tmp/pwp_Packages.gz
           PWP_INDEX=$(zcat /tmp/pwp_Packages.gz | tr -d '\r')
-          TCPING_FILE=$(echo "$PWP_INDEX" | grep -E "^Filename: .*tcping_.*\.ipk$" | head -n 1 | awk '{print $2}')
-          if [ -n "$TCPING_FILE" ]; then
-            echo "Helper IPK (tcping): $TCPING_FILE"
-            curl -fL --retry 5 --retry-all-errors --retry-delay 3 -o "${IB_ABS}/packages/${TCPING_FILE}" "${PW_BASE}/passwall_packages/${TCPING_FILE}"
-          fi
-
-          # 3. Download xray-core .ipk and UPX-compress binary
           XRAY_IPK=$(echo "$PWP_INDEX" | grep -E "^Filename: .*xray-core_.*\.ipk$" | head -n 1 | awk '{print $2}')
           echo "Xray IPK: $XRAY_IPK"
           [ -n "$XRAY_IPK" ]
@@ -91,7 +85,7 @@ jobs:
             tar -czf "${IB_ABS}/packages/${XRAY_IPK}" debian-binary control.tar.gz data.tar.gz
           )
 
-          # 4. Download luci-theme-vantage .ipk and extract into rootfs overlay (files/)
+          # 3. Download luci-theme-vantage .ipk and extract into rootfs overlay (files/)
           VANTAGE_TAG=$(curl -sL "https://github.com/anothaDev/luci-theme-vantage/releases" | grep -oE '/anothaDev/luci-theme-vantage/releases/tag/[^"/?#]+' | head -n 1 | awk -F'/' '{print $NF}')
           VANTAGE_PATH=$(curl -sL "https://github.com/anothaDev/luci-theme-vantage/releases/expanded_assets/${VANTAGE_TAG}" | grep -oE '/anothaDev/luci-theme-vantage/releases/download/[^"]+/luci-theme-vantage_[^"]+_all\.ipk' | head -n 1)
           if [ -n "$VANTAGE_PATH" ]; then
@@ -137,7 +131,7 @@ jobs:
               uci commit luci
           fi
 
-          # Configure ZRAM with LZ4 compression
+          # Configure ZRAM with 64MB LZ4 compression (prevents OOM with Xray)
           uci set system.@system[0].zram_comp_algo='lz4'
           uci set system.@system[0].zram_size_mb='64'
           uci commit system
@@ -151,16 +145,16 @@ jobs:
           EOF
           chmod +x "${IB_DIR}/files/etc/uci-defaults/99-custom-init"
 
-      - name: Build lean nftables-native firmware image
+      - name: Build lean nftables-native firmware image (PassWall2 + VLESS)
         run: |
           cd "openwrt-imagebuilder-${OPENWRT_VER}-ramips-mt7621.Linux-x86_64"
           make image PROFILE="xiaomi_mi-router-4a-gigabit" \
-            PACKAGES="opkg uhttpd uhttpd-mod-ubus uclient-fetch libustream-mbedtls luci-app-package-manager luci-app-firewall luci-base luci-compat luci-lua-runtime luci-mod-admin-full -luci-theme-bootstrap -luci-proto-ppp -luci-proto-ipv6 -wpad-basic-mbedtls wpad-mini dnsmasq-full -dnsmasq zram-swap kmod-lib-lz4 kmod-tcp-bbr xray-core tcping kmod-nft-tproxy kmod-nft-socket ip-tiny libuci-lua lua luci-lib-jsonc resolveip wireless-regdb -ca-bundle -kmod-crypto-des -iwinfo -libiwinfo -libiwinfo-data -rpcd-mod-iwinfo -odhcpd -odhcpd-ipv6only -getrandom -urandom-seed -urngd -logd -ubi-utils -ppp -ppp-mod-pppoe -kmod-ppp -kmod-pppoe -odhcp6c -ip6tables -kmod-ip6tables" \
+            PACKAGES="opkg uhttpd uhttpd-mod-ubus uclient-fetch libustream-mbedtls luci-app-package-manager luci-app-firewall luci-base luci-compat luci-lua-runtime luci-mod-admin-full -luci-theme-bootstrap -luci-proto-ppp -luci-proto-ipv6 -wpad-basic-mbedtls wpad-mini dnsmasq-full -dnsmasq zram-swap kmod-lib-lz4 kmod-tcp-bbr xray-core kmod-nft-tproxy kmod-nft-socket ip-tiny libuci-lua lua luci-lib-jsonc resolveip wireless-regdb -ca-bundle -kmod-crypto-des -iwinfo -libiwinfo -libiwinfo-data -rpcd-mod-iwinfo -odhcpd -odhcpd-ipv6only -getrandom -urandom-seed -urngd -logd -ubi-utils -ppp -ppp-mod-pppoe -kmod-ppp -kmod-pppoe -odhcp6c -ip6tables -kmod-ip6tables" \
             FILES="files"
           ls -lh bin/targets/ramips/mt7621/*sysupgrade.bin
 
       - name: Upload firmware artifact
         uses: actions/upload-artifact@v4
         with:
-          name: mi-router-4a-gigabit-firmware
+          name: mi-router-4a-gigabit-24.10-passwall2-vless
           path: openwrt-imagebuilder-${{ env.OPENWRT_VER }}-ramips-mt7621.Linux-x86_64/bin/targets/ramips/mt7621/*sysupgrade.bin
