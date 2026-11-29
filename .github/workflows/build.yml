@@ -31,12 +31,12 @@ jobs:
           PW_BASE="https://master.dl.sourceforge.net/project/openwrt-passwall-build/releases/packages-24.10/mipsel_24kc"
 
           # 1. Fetch passwall2/Packages.gz and extract trimmed luci-app-passwall2 into files/
-          curl -sfL "${PW_BASE}/passwall2/Packages.gz" -o /tmp/pw2_Packages.gz
+          curl -sfL --retry 3 "${PW_BASE}/passwall2/Packages.gz" -o /tmp/pw2_Packages.gz
           PW2_INDEX=$(zcat /tmp/pw2_Packages.gz | tr -d '\r')
           PW2_IPK=$(echo "$PW2_INDEX" | grep -E "^Filename: .*luci-app-passwall2_.*\.ipk$" | head -n 1 | awk '{print $2}')
           echo "PassWall2 IPK: $PW2_IPK"
           [ -n "$PW2_IPK" ]
-          curl -fL -o /tmp/pw2_extract/pw2.ipk "${PW_BASE}/passwall2/${PW2_IPK}"
+          aria2c -c -x 4 -s 4 --timeout=30 --max-tries=5 --retry-wait=3 -d /tmp/pw2_extract -o pw2.ipk "${PW_BASE}/passwall2/${PW2_IPK}"
           (
             cd /tmp/pw2_extract
             tar -xzf pw2.ipk 2>/dev/null || ar x pw2.ipk
@@ -49,19 +49,19 @@ jobs:
           )
 
           # 2. Fetch passwall_packages/Packages.gz for tcping & xray-core
-          curl -sfL "${PW_BASE}/passwall_packages/Packages.gz" -o /tmp/pwp_Packages.gz
+          curl -sfL --retry 3 "${PW_BASE}/passwall_packages/Packages.gz" -o /tmp/pwp_Packages.gz
           PWP_INDEX=$(zcat /tmp/pwp_Packages.gz | tr -d '\r')
           TCPING_FILE=$(echo "$PWP_INDEX" | grep -E "^Filename: .*tcping_.*\.ipk$" | head -n 1 | awk '{print $2}')
           if [ -n "$TCPING_FILE" ]; then
             echo "Helper IPK (tcping): $TCPING_FILE"
-            curl -fL -o "${IB_ABS}/packages/${TCPING_FILE}" "${PW_BASE}/passwall_packages/${TCPING_FILE}"
+            aria2c -c -x 4 -s 4 --timeout=30 --max-tries=5 --retry-wait=3 -d "${IB_ABS}/packages" -o "${TCPING_FILE}" "${PW_BASE}/passwall_packages/${TCPING_FILE}"
           fi
 
-          # 3. Download xray-core .ipk and UPX-compress binary (~20s)
+          # 3. Download xray-core .ipk with multi-connection resume and UPX-compress binary (~20s)
           XRAY_IPK=$(echo "$PWP_INDEX" | grep -E "^Filename: .*xray-core_.*\.ipk$" | head -n 1 | awk '{print $2}')
           echo "Xray IPK: $XRAY_IPK"
           [ -n "$XRAY_IPK" ]
-          curl -fL -o /tmp/xray_repack/orig.ipk "${PW_BASE}/passwall_packages/${XRAY_IPK}"
+          aria2c -c -x 4 -s 4 --timeout=30 --max-tries=5 --retry-wait=3 -d /tmp/xray_repack -o orig.ipk "${PW_BASE}/passwall_packages/${XRAY_IPK}"
           (
             cd /tmp/xray_repack
             mkdir -p extract data_dir control_dir
@@ -80,7 +80,7 @@ jobs:
           VANTAGE_PATH=$(curl -sL "https://github.com/anothaDev/luci-theme-vantage/releases/expanded_assets/${VANTAGE_TAG}" | grep -oE '/anothaDev/luci-theme-vantage/releases/download/[^"]+/luci-theme-vantage_[^"]+_all\.ipk' | head -n 1)
           if [ -n "$VANTAGE_PATH" ]; then
             echo "Vantage URL: https://github.com${VANTAGE_PATH}"
-            curl -fL -o /tmp/vantage_extract/vantage.ipk "https://github.com${VANTAGE_PATH}"
+            curl -fL --retry 3 -o /tmp/vantage_extract/vantage.ipk "https://github.com${VANTAGE_PATH}"
             (
               cd /tmp/vantage_extract
               tar -xzf vantage.ipk 2>/dev/null || ar x vantage.ipk
