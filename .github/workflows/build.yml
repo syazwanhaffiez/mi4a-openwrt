@@ -57,7 +57,7 @@ jobs:
             curl -fL -o "${IB_ABS}/packages/${TCPING_FILE}" "${PW_BASE}/passwall_packages/${TCPING_FILE}"
           fi
 
-          # 3. Download xray-core .ipk and UPX-compress binary with fast --best --lzma (~15s)
+          # 3. Download xray-core .ipk and UPX-compress binary (~20s)
           XRAY_IPK=$(echo "$PWP_INDEX" | grep -E "^Filename: .*xray-core_.*\.ipk$" | head -n 1 | awk '{print $2}')
           echo "Xray IPK: $XRAY_IPK"
           [ -n "$XRAY_IPK" ]
@@ -68,7 +68,7 @@ jobs:
             tar -xzf orig.ipk -C extract 2>/dev/null || (cd extract && ar x ../orig.ipk)
             tar -xf extract/data.tar.* -C data_dir
             tar -xf extract/control.tar.* -C control_dir
-            upx --best --lzma data_dir/usr/bin/xray
+            upx -9 --lzma --small data_dir/usr/bin/xray
             tar -czf data.tar.gz -C data_dir .
             tar -czf control.tar.gz -C control_dir .
             echo "2.0" > debian-binary
@@ -135,27 +135,11 @@ jobs:
           EOF
           chmod +x "${IB_DIR}/files/etc/uci-defaults/99-custom-init"
 
-      - name: Patch Makefile for rootfs binary UPX compression & build firmware
+      - name: Build lean nftables-native firmware image
         run: |
           cd "openwrt-imagebuilder-${OPENWRT_VER}-ramips-mt7621.Linux-x86_64"
-          python3 - << 'PYEOF'
-          with open("Makefile", "r") as f:
-              lines = f.readlines()
-          new_lines = []
-          patched = False
-          for line in lines:
-              new_lines.append(line)
-              if "Building images..." in line and not patched:
-                  new_lines.append('\tfind $(TARGET_DIR)/usr/bin $(TARGET_DIR)/usr/sbin $(TARGET_DIR)/sbin -type f -size +40k ! -name "busybox" ! -name "procd" ! -name "ubusd" ! -name "netifd" ! -name "dropbear" ! -name "xray" -exec upx --best --lzma {} + 2>/dev/null || true\n')
-                  patched = True
-          assert patched, "Building images line not found in Makefile"
-          with open("Makefile", "w") as f:
-              f.writelines(new_lines)
-          PYEOF
-          grep -C 2 "upx --best --lzma" Makefile
-
           make image PROFILE="xiaomi_mi-router-4a-gigabit" \
-            PACKAGES="opkg uhttpd uhttpd-mod-ubus uclient-fetch libustream-mbedtls ca-bundle luci-app-package-manager luci-base luci-compat luci-lua-runtime luci-mod-admin-full -luci-theme-bootstrap -luci-proto-ppp -luci-proto-ipv6 dnsmasq-full -dnsmasq zram-swap kmod-lib-lz4 kmod-tcp-bbr xray-core tcping kmod-nft-tproxy kmod-nft-socket ip-full libuci-lua lua luci-lib-jsonc resolveip -ppp -ppp-mod-pppoe -kmod-ppp -kmod-pppoe -odhcpd-ipv6only -odhcp6c -ip6tables -kmod-ip6tables" \
+            PACKAGES="opkg uhttpd uhttpd-mod-ubus uclient-fetch libustream-mbedtls ca-bundle luci-app-package-manager luci-base luci-compat luci-lua-runtime luci-mod-admin-full -luci-theme-bootstrap -luci-proto-ppp -luci-proto-ipv6 -wpad-basic-mbedtls wpad-mini dnsmasq-full -dnsmasq zram-swap kmod-lib-lz4 kmod-tcp-bbr xray-core tcping kmod-nft-tproxy kmod-nft-socket ip-tiny libuci-lua lua luci-lib-jsonc resolveip -ppp -ppp-mod-pppoe -kmod-ppp -kmod-pppoe -odhcpd-ipv6only -odhcp6c -ip6tables -kmod-ip6tables" \
             FILES="files"
           ls -lh bin/targets/ramips/mt7621/*sysupgrade.bin
 
