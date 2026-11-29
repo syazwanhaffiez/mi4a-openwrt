@@ -10,7 +10,7 @@ jobs:
       - name: Install build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential libncurses-dev zlib1g-dev gawk git gettext libssl-dev xsltproc rsync wget unzip python3 zstd jq curl aria2
+          sudo apt-get install -y build-essential libncurses-dev zlib1g-dev gawk git gettext libssl-dev xsltproc rsync wget unzip python3 zstd jq curl aria2 upx-ucl file
 
       - name: Download latest OpenWrt 24.10 ImageBuilder
         run: |
@@ -23,11 +23,11 @@ jobs:
           aria2c -x 8 -s 8 --timeout=20 --connect-timeout=15 --max-tries=3 -o "${IB_PREFIX}.tar.zst" "$PRIMARY"
           tar --zstd -xf "${IB_PREFIX}.tar.zst"
 
-      - name: Fetch PassWall2 (trimmed overlay), Xray-core & Vantage theme
+      - name: Fetch PassWall2 (trimmed overlay), UPX-repack Xray & bundle Vantage theme
         run: |
           set -e
           IB_ABS="${GITHUB_WORKSPACE}/openwrt-imagebuilder-${OPENWRT_VER}-ramips-mt7621.Linux-x86_64"
-          mkdir -p "${IB_ABS}/packages" "${IB_ABS}/files" /tmp/pw2_extract /tmp/vantage_extract
+          mkdir -p "${IB_ABS}/packages" "${IB_ABS}/files" /tmp/pw2_extract /tmp/xray_repack /tmp/vantage_extract
           PW_BASE="https://master.dl.sourceforge.net/project/openwrt-passwall-build/releases/packages-24.10/mipsel_24kc"
 
           # 1. Fetch passwall2/Packages.gz and extract trimmed luci-app-passwall2 into files/
@@ -43,15 +43,31 @@ jobs:
             tar -xf data.tar.* -C "${IB_ABS}/files/"
             rm -f "${IB_ABS}/files/usr/lib/lua/luci/i18n/passwall2."*.lmo
             rm -f "${IB_ABS}/files/etc/init.d/passwall2_server"
+            # Remove unused alternate core helper scripts (keep xray & nftables/dnsmasq scripts)
+            find "${IB_ABS}/files/usr/share/passwall2" -maxdepth 1 -type f \
+              \( -name "*singbox*" -o -name "*hysteria*" -o -name "*tuic*" -o -name "*naive*" -o -name "*brook*" -o -name "*trojan*" -o -name "*shadowsocks*" \) \
+              -delete 2>/dev/null || true
           )
 
-          # 2. Download raw xray-core .ipk (SquashFS xz compresses raw MIPS binaries smaller than UPX)
+          # 2. Download xray-core .ipk and UPX-compress binary with maximum LZMA compression
           curl -sfL "${PW_BASE}/passwall_packages/Packages.gz" -o /tmp/pwp_Packages.gz
           PWP_INDEX=$(zcat /tmp/pwp_Packages.gz | tr -d '\r')
           XRAY_IPK=$(echo "$PWP_INDEX" | grep -E "^Filename: .*xray-core_.*\.ipk$" | head -n 1 | awk '{print $2}')
           echo "Xray IPK: $XRAY_IPK"
           [ -n "$XRAY_IPK" ]
-          curl -fL -o "${IB_ABS}/packages/${XRAY_IPK}" "${PW_BASE}/passwall_packages/${XRAY_IPK}"
+          curl -fL -o /tmp/xray_repack/orig.ipk "${PW_BASE}/passwall_packages/${XRAY_IPK}"
+          (
+            cd /tmp/xray_repack
+            mkdir -p extract data_dir control_dir
+            tar -xzf orig.ipk -C extract 2>/dev/null || (cd extract && ar x ../orig.ipk)
+            tar -xf extract/data.tar.* -C data_dir
+            tar -xf extract/control.tar.* -C control_dir
+            upx --ultra-brute --lzma data_dir/usr/bin/xray
+            tar -czf data.tar.gz -C data_dir .
+            tar -czf control.tar.gz -C control_dir .
+            echo "2.0" > debian-binary
+            tar -czf "${IB_ABS}/packages/${XRAY_IPK}" debian-binary control.tar.gz data.tar.gz
+          )
 
           # 3. Download luci-theme-vantage .ipk and extract into rootfs overlay (files/)
           VANTAGE_TAG=$(curl -sL "https://github.com/anothaDev/luci-theme-vantage/releases" | grep -oE '/anothaDev/luci-theme-vantage/releases/tag/[^"/?#]+' | head -n 1 | awk -F'/' '{print $NF}')
@@ -113,11 +129,15 @@ jobs:
           EOF
           chmod +x "${IB_DIR}/files/etc/uci-defaults/99-custom-init"
 
-      - name: Build minimal firmware image with LuCI Software Manager
+      - name: Hook UPX compression across all non-critical rootfs binaries & build image
         run: |
           cd "openwrt-imagebuilder-${OPENWRT_VER}-ramips-mt7621.Linux-x86_64"
+          # Compress all eligible user-space ELF executables in rootfs right before mksquashfs runs
+          sed -i '/Building images\.\.\./a \
+          \tfind $(TARGET_DIR)/usr/bin $(TARGET_DIR)/usr/sbin $(TARGET_DIR)/sbin -type f -size +60k ! -name "busybox" ! -name "procd" ! -name "ubusd" ! -name "netifd" ! -name "dropbear" ! -name "xray" -exec upx --best --lzma {} + 2>/dev/null || true' Makefile
+
           make image PROFILE="xiaomi_mi-router-4a-gigabit" \
-            PACKAGES="opkg luci-app-package-manager luci-base luci-compat luci-lua-runtime luci-mod-admin-full -luci-theme-bootstrap -luci-proto-ppp -luci-proto-ipv6 dnsmasq-full -dnsmasq zram-swap kmod-lib-lz4 kmod-tcp-bbr xray-core kmod-nft-tproxy kmod-nft-socket curl ip-full libuci-lua lua luci-lib-jsonc resolveip -ppp -ppp-mod-pppoe -kmod-ppp -kmod-pppoe -odhcpd-ipv6only -odhcp6c -ip6tables -kmod-ip6tables" \
+            PACKAGES="opkg uhttpd uhttpd-mod-ubus uclient-fetch libustream-mbedtls ca-bundle luci-app-package-manager luci-base luci-compat luci-lua-runtime luci-mod-admin-full -luci-theme-bootstrap -luci-proto-ppp -luci-proto-ipv6 dnsmasq-full -dnsmasq zram-swap kmod-lib-lz4 kmod-tcp-bbr xray-core kmod-nft-tproxy kmod-nft-socket ip-full libuci-lua lua luci-lib-jsonc resolveip -ppp -ppp-mod-pppoe -kmod-ppp -kmod-pppoe -odhcpd-ipv6only -odhcp6c -ip6tables -kmod-ip6tables" \
             FILES="files"
           ls -lh bin/targets/ramips/mt7621/*sysupgrade.bin
 
@@ -126,4 +146,3 @@ jobs:
         with:
           name: mi-router-4a-gigabit-24.10-firmware
           path: openwrt-imagebuilder-${{ env.OPENWRT_VER }}-ramips-mt7621.Linux-x86_64/bin/targets/ramips/mt7621/*sysupgrade.bin
-          
