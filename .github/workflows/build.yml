@@ -1,4 +1,4 @@
-name: Build JCG Q20 OpenWrt 24.10 (MY NTP, Open WiFi, PassWall2 + Xray)
+name: Build JCG Q20 KWrt (MY NTP, Open WiFi, PassWall2 + Xray)
 
 on:
   workflow_dispatch:
@@ -7,121 +7,90 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
       - name: Install build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential libncurses-dev zlib1g-dev gawk git gettext libssl-dev xsltproc rsync wget unzip python3 zstd jq curl aria2 upx-ucl
+          sudo apt-get install -y build-essential clang flex bison g++ gawk gcc-multilib gettext git libncurses5-dev libssl-dev texinfo unzip zlib1g-dev zstd jq curl aria2 upx-ucl rsync python3
 
-      - name: Download OpenWrt 24.10 ImageBuilder
+      - name: Clone KWrt repository
+        run: |
+          git clone --depth 1 https://github.com/kiddin9/KWrt.git kwrt
+          cd kwrt
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+
+      - name: Prepare custom files (MY NTP/TZ, no password, open WiFi, PassWall2 + Xray)
         run: |
           set -e
-          VER=$(curl -s --max-time 15 https://downloads.openwrt.org/releases/ | grep -oE '24\.10\.[0-9]+' | sort -V | tail -n 1 || true)
-          VER=${VER:-24.10.8}
-          echo "Using OpenWrt version: $VER"
-          echo "OPENWRT_VER=$VER" >> $GITHUB_ENV
+          FILES_DIR="${GITHUB_WORKSPACE}/kwrt/files"
+          mkdir -p "${FILES_DIR}/etc/uci-defaults" "${FILES_DIR}/usr/bin" /tmp/pw2_extract /tmp/xray_latest
 
-          IB_PREFIX="openwrt-imagebuilder-${VER}-ramips-mt7621.Linux-x86_64"
-          REL_PATH="releases/${VER}/targets/ramips/mt7621/${IB_PREFIX}.tar.zst"
-
-          DOWNLOADED=0
-          for BASE in "https://downloads.openwrt.org" "https://archive.openwrt.org"; do
-            URL="${BASE}/${REL_PATH}"
-            echo "Trying: $URL"
-            if curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 15 --max-time 180 -o "${IB_PREFIX}.tar.zst" "$URL"; then
-              if [ -s "${IB_PREFIX}.tar.zst" ]; then
-                DOWNLOADED=1
-                break
-              fi
-            fi
-            rm -f "${IB_PREFIX}.tar.zst"
-          done
-
-          [ "$DOWNLOADED" -eq 1 ]
-          tar --zstd -xf "${IB_PREFIX}.tar.zst"
-
-      - name: Fetch latest PassWall2 (trimmed) and latest Xray-core (softfloat, UPX-packed)
-        run: |
-          set -e
-          IB_ABS="${GITHUB_WORKSPACE}/openwrt-imagebuilder-${OPENWRT_VER}-ramips-mt7621.Linux-x86_64"
-          mkdir -p "${IB_ABS}/files/usr/bin" /tmp/pw2_extract /tmp/xray_latest
-
-          # 1. Fetch latest luci-app-passwall2 from openwrt-passwall-build 24.10 feed
+          # 1. Fetch trimmed latest PassWall2
           PW2_BASE="https://master.dl.sourceforge.net/project/openwrt-passwall-build/releases/packages-24.10/mipsel_24kc/passwall2"
           curl -sfL --retry 4 --retry-all-errors --retry-delay 2 "${PW2_BASE}/Packages.gz" -o /tmp/pw2_Packages.gz
           PW2_IPK=$(zcat /tmp/pw2_Packages.gz | tr -d '\r' | grep -E "^Filename: .*luci-app-passwall2_.*\.ipk$" | head -n 1 | awk '{print $2}')
-          echo "Latest PassWall2 IPK: $PW2_IPK"
+          echo "PassWall2 IPK: $PW2_IPK"
           [ -n "$PW2_IPK" ]
           curl -fL --retry 5 --retry-all-errors --retry-delay 3 -o /tmp/pw2_extract/pw2.ipk "${PW2_BASE}/${PW2_IPK}"
           (
             cd /tmp/pw2_extract
             tar -xzf pw2.ipk 2>/dev/null || ar x pw2.ipk
-            tar -xf data.tar.* -C "${IB_ABS}/files/"
+            tar -xf data.tar.* -C "${FILES_DIR}/"
             rm -rf \
-              "${IB_ABS}/files/usr/lib/lua/luci/model/cbi/passwall2/server" \
-              "${IB_ABS}/files/usr/lib/lua/luci/view/passwall2/server" \
+              "${FILES_DIR}/usr/lib/lua/luci/model/cbi/passwall2/server" \
+              "${FILES_DIR}/usr/lib/lua/luci/view/passwall2/server" \
               2>/dev/null || true
             rm -f \
-              "${IB_ABS}/files/etc/config/passwall2_server" \
-              "${IB_ABS}/files/etc/init.d/passwall2_server" \
-              "${IB_ABS}/files/usr/share/ucitrack/luci-app-passwall2-server.json" \
-              "${IB_ABS}/files/usr/lib/lua/luci/passwall2/server_app.lua" \
-              "${IB_ABS}/files/usr/share/passwall2/iptables.sh" \
-              "${IB_ABS}/files/usr/share/passwall2/subscribe.lua" \
-              "${IB_ABS}/files/usr/lib/lua/luci/view/passwall2/node_list/link_share_man.htm" \
-              "${IB_ABS}/files/www/luci-static/resources/qrcode.min.js" \
-              "${IB_ABS}/files/usr/lib/lua/luci/view/passwall2/global/faq.htm" \
-              "${IB_ABS}/files/usr/lib/lua/luci/model/cbi/passwall2/client/type/sing-box.lua" \
-              "${IB_ABS}/files/usr/lib/lua/luci/model/cbi/passwall2/client/type/hysteria2.lua" \
-              "${IB_ABS}/files/usr/lib/lua/luci/model/cbi/passwall2/client/type/naive.lua" \
-              "${IB_ABS}/files/usr/lib/lua/luci/model/cbi/passwall2/client/type/tuic.lua" \
-              "${IB_ABS}/files/usr/lib/lua/luci/model/cbi/passwall2/client/type/ss.lua" \
-              "${IB_ABS}/files/usr/lib/lua/luci/model/cbi/passwall2/client/type/ss-rust.lua" \
-              "${IB_ABS}/files/usr/lib/lua/luci/model/cbi/passwall2/client/type/ssr.lua" \
-              "${IB_ABS}/files/usr/lib/lua/luci/passwall2/util_sing-box.lua" \
-              "${IB_ABS}/files/usr/lib/lua/luci/passwall2/util_hysteria2.lua" \
-              "${IB_ABS}/files/usr/lib/lua/luci/passwall2/util_naiveproxy.lua" \
-              "${IB_ABS}/files/usr/lib/lua/luci/passwall2/util_tuic.lua" \
-              "${IB_ABS}/files/usr/lib/lua/luci/passwall2/util_shadowsocks.lua" \
+              "${FILES_DIR}/etc/config/passwall2_server" \
+              "${FILES_DIR}/etc/init.d/passwall2_server" \
+              "${FILES_DIR}/usr/share/ucitrack/luci-app-passwall2-server.json" \
+              "${FILES_DIR}/usr/lib/lua/luci/passwall2/server_app.lua" \
+              "${FILES_DIR}/usr/share/passwall2/iptables.sh" \
+              "${FILES_DIR}/usr/share/passwall2/subscribe.lua" \
+              "${FILES_DIR}/usr/lib/lua/luci/view/passwall2/node_list/link_share_man.htm" \
+              "${FILES_DIR}/www/luci-static/resources/qrcode.min.js" \
+              "${FILES_DIR}/usr/lib/lua/luci/view/passwall2/global/faq.htm" \
+              "${FILES_DIR}/usr/lib/lua/luci/model/cbi/passwall2/client/type/sing-box.lua" \
+              "${FILES_DIR}/usr/lib/lua/luci/model/cbi/passwall2/client/type/hysteria2.lua" \
+              "${FILES_DIR}/usr/lib/lua/luci/model/cbi/passwall2/client/type/naive.lua" \
+              "${FILES_DIR}/usr/lib/lua/luci/model/cbi/passwall2/client/type/tuic.lua" \
+              "${FILES_DIR}/usr/lib/lua/luci/model/cbi/passwall2/client/type/ss.lua" \
+              "${FILES_DIR}/usr/lib/lua/luci/model/cbi/passwall2/client/type/ss-rust.lua" \
+              "${FILES_DIR}/usr/lib/lua/luci/model/cbi/passwall2/client/type/ssr.lua" \
+              "${FILES_DIR}/usr/lib/lua/luci/passwall2/util_sing-box.lua" \
+              "${FILES_DIR}/usr/lib/lua/luci/passwall2/util_hysteria2.lua" \
+              "${FILES_DIR}/usr/lib/lua/luci/passwall2/util_naiveproxy.lua" \
+              "${FILES_DIR}/usr/lib/lua/luci/passwall2/util_tuic.lua" \
+              "${FILES_DIR}/usr/lib/lua/luci/passwall2/util_shadowsocks.lua" \
               2>/dev/null || true
-            find "${IB_ABS}/files" -type f -name "*.sh" -exec chmod +x {} + 2>/dev/null || true
+            find "${FILES_DIR}" -type f -name "*.sh" -exec chmod +x {} + 2>/dev/null || true
           )
 
-          # 2. Fetch latest Xray-core release tag reliably (API list -> /latest -> HTML releases page)
+          # 2. Fetch latest Xray-core softfloat & UPX-pack
           XRAY_TAG=$(curl -sfL --retry 3 --retry-delay 2 "https://api.github.com/repos/XTLS/Xray-core/releases?per_page=10" | jq -r '[.[] | select(.draft == false)][0].tag_name // empty')
-          if [ -z "$XRAY_TAG" ]; then
-            XRAY_TAG=$(curl -sfL --retry 3 --retry-delay 2 "https://api.github.com/repos/XTLS/Xray-core/releases/latest" | jq -r '.tag_name // empty')
-          fi
-          if [ -z "$XRAY_TAG" ]; then
-            XRAY_TAG=$(curl -sfL --retry 3 --retry-delay 2 "https://github.com/XTLS/Xray-core/releases/latest" | grep -oE '/XTLS/Xray-core/releases/tag/v[^"/?#]+' | head -n 1 | awk -F'/' '{print $NF}')
-          fi
-          echo "Latest Xray release tag: ${XRAY_TAG}"
           [ -n "$XRAY_TAG" ]
-
           curl -fL --retry 5 --retry-all-errors --retry-delay 3 -o /tmp/xray_latest/xray.zip "https://github.com/XTLS/Xray-core/releases/download/${XRAY_TAG}/Xray-linux-mips32le.zip"
           (
             cd /tmp/xray_latest
             unzip -q xray.zip -d extract
             if [ -f extract/xray_softfloat ]; then
-              cp -f extract/xray_softfloat "${IB_ABS}/files/usr/bin/xray"
+              cp -f extract/xray_softfloat "${FILES_DIR}/usr/bin/xray"
             else
-              cp -f extract/xray "${IB_ABS}/files/usr/bin/xray"
+              cp -f extract/xray "${FILES_DIR}/usr/bin/xray"
             fi
-            chmod +x "${IB_ABS}/files/usr/bin/xray"
-            upx -9 --lzma "${IB_ABS}/files/usr/bin/xray"
-            upx -t "${IB_ABS}/files/usr/bin/xray"
-            ls -lh "${IB_ABS}/files/usr/bin/xray"
+            chmod +x "${FILES_DIR}/usr/bin/xray"
+            upx -9 --lzma "${FILES_DIR}/usr/bin/xray"
+            upx -t "${FILES_DIR}/usr/bin/xray"
           )
 
-      - name: Add first-boot setup script (Malaysia NTP/TZ, no password, open WiFi)
-        run: |
-          IB_DIR="openwrt-imagebuilder-${OPENWRT_VER}-ramips-mt7621.Linux-x86_64"
-          mkdir -p "${IB_DIR}/files/etc/uci-defaults"
-          cat << 'EOF' > "${IB_DIR}/files/etc/uci-defaults/99-custom-init"
+          # 3. First-boot script
+          cat << 'EOF' > "${FILES_DIR}/etc/uci-defaults/99-custom-init"
           #!/bin/sh
-          # 1. Remove root/firmware password for first boot (login with empty password)
           passwd -d root 2>/dev/null || true
 
-          # 2. Set Malaysia timezone (Asia/Kuala_Lumpur, MYT-8) & Malaysia NTP servers
           uci set system.@system[0].zonename='Asia/Kuala_Lumpur'
           uci set system.@system[0].timezone='MYT-8'
           uci set system.@system[0].zram_comp_algo='lz4'
@@ -137,7 +106,6 @@ jobs:
           /etc/init.d/sysntpd restart
           /etc/init.d/zram restart
 
-          # 3. Turn Wi-Fi ON with open password (no encryption) on available radios
           for radio in radio0 radio1; do
               uci -q get wireless.${radio} || continue
               uci set wireless.${radio}.country='MY'
@@ -150,7 +118,6 @@ jobs:
           uci commit wireless
           wifi reload
 
-          # 4. Enable PassWall2 & Xray
           chmod +x /usr/bin/xray 2>/dev/null || true
           mkdir -p /tmp/etc/passwall2 /var/etc/passwall2
           if [ -f /etc/init.d/passwall2 ]; then
@@ -159,24 +126,28 @@ jobs:
           fi
           rm -rf /tmp/luci-indexcache /tmp/luci-modulecache
 
-          # 5. Enable TCP BBR
           grep -q "net.ipv4.tcp_congestion_control=bbr" /etc/sysctl.conf || echo "net.ipv4.tcp_congestion_control=bbr" >> /etc/sysctl.conf
           grep -q "net.core.default_qdisc=fq" /etc/sysctl.conf || echo "net.core.default_qdisc=fq" >> /etc/sysctl.conf
           sysctl -p
           exit 0
           EOF
-          chmod +x "${IB_DIR}/files/etc/uci-defaults/99-custom-init"
+          chmod +x "${FILES_DIR}/etc/uci-defaults/99-custom-init"
 
-      - name: Build JCG Q20 firmware image
+      - name: Configure and compile KWrt for JCG Q20
         run: |
-          cd "openwrt-imagebuilder-${OPENWRT_VER}-ramips-mt7621.Linux-x86_64"
-          make image PROFILE="jcg_q20" \
-            PACKAGES="opkg uhttpd uhttpd-mod-ubus -uclient-fetch -libustream-mbedtls luci-app-firewall luci-base luci-compat luci-lua-runtime luci-mod-admin-full -luci-app-package-manager -luci-proto-ppp -luci-proto-ipv6 -wpad-basic-mbedtls wpad-mini dnsmasq-full -dnsmasq zram-swap kmod-lib-lz4 kmod-tcp-bbr kmod-nft-tproxy kmod-nft-socket ip-tiny libuci-lua lua luci-lib-jsonc resolveip wireless-regdb -ca-bundle -kmod-crypto-des -iwinfo -libiwinfo -libiwinfo-data -rpcd-mod-iwinfo -odhcpd -odhcpd-ipv6only -getrandom -urandom-seed -urngd -logd -ubi-utils -ppp -ppp-mod-pppoe -kmod-ppp -kmod-pppoe -odhcp6c -ip6tables -kmod-ip6tables" \
-            FILES="files"
-          ls -lh bin/targets/ramips/mt7621/*jcg_q20*sysupgrade.bin
+          cd kwrt
+          cat << 'EOF' > .config
+          CONFIG_TARGET_ramips=y
+          CONFIG_TARGET_ramips_mt7621=y
+          CONFIG_TARGET_ramips_mt7621_DEVICE_jcg_q20=y
+          EOF
+          make defconfig
+          make download -j$(nproc)
+          make -j$(nproc) || make -j1 V=s
+          ls -lh bin/targets/ramips/mt7621/*jcg_q20*
 
-      - name: Upload firmware artifact
+      - name: Upload KWrt firmware artifact
         uses: actions/upload-artifact@v4
         with:
-          name: jcg-q20-24.10-my-passwall2-xray
-          path: openwrt-imagebuilder-${{ env.OPENWRT_VER }}-ramips-mt7621.Linux-x86_64/bin/targets/ramips/mt7621/*jcg_q20*sysupgrade.bin
+          name: kwrt-jcg-q20-passwall2-xray
+          path: kwrt/bin/targets/ramips/mt7621/*jcg_q20*
