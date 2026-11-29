@@ -1,0 +1,76 @@
+name: Build Mi Router 4A Gigabit OpenWrt 24.10
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential libncurses-dev zlib1g-dev gawk git gettext libssl-dev xsltproc rsync wget unzip python3 zstd jq curl
+
+      - name: Download latest OpenWrt 24.10 ImageBuilder
+        run: |
+          LATEST_2410=$(curl -s https://downloads.openwrt.org/releases/ | grep -oE '24\.10\.[0-9]+' | sort -V | tail -n 1)
+          echo "Detected OpenWrt version: $LATEST_2410"
+          echo "OPENWRT_VER=$LATEST_2410" >> $GITHUB_ENV
+          wget -q "https://downloads.openwrt.org/releases/${LATEST_2410}/targets/ramips/mt7621/openwrt-imagebuilder-${LATEST_2410}-ramips-mt7621.Linux-x86_64.tar.xz"
+          tar -xf "openwrt-imagebuilder-${LATEST_2410}-ramips-mt7621.Linux-x86_64.tar.xz"
+
+      - name: Fetch PassWall2, Xray-core & Argon theme
+        run: |
+          cd "openwrt-imagebuilder-${OPENWRT_VER}-ramips-mt7621.Linux-x86_64"
+          mkdir -p packages
+          curl -s https://api.github.com/repos/xiaorouji/openwrt-passwall2/releases/latest | jq -r '.assets[].browser_download_url' | grep -E "luci-app-passwall2_.*_all\.ipk" | xargs -r wget -q -P packages/
+          curl -s https://api.github.com/repos/xiaorouji/openwrt-passwall-packages/releases/latest | jq -r '.assets[].browser_download_url' | grep -E "mipsel_24kc\.ipk" | grep -E "(xray-core|chinadns-ng|dns2socks|tcping)" | xargs -r wget -q -P packages/
+          curl -s https://api.github.com/repos/jerrykuku/luci-theme-argon/releases/latest | jq -r '.assets[].browser_download_url' | grep -E "luci-theme-argon_.*_all\.ipk" | xargs -r wget -q -P packages/
+
+      - name: Add open Wi-Fi, LZ4 ZRAM & BBR first-boot script
+        run: |
+          cd "openwrt-imagebuilder-${OPENWRT_VER}-ramips-mt7621.Linux-x86_64"
+          mkdir -p files/etc/uci-defaults
+          cat << 'EOF' > files/etc/uci-defaults/99-custom-init
+          #!/bin/sh
+          # Enable open Wi-Fi on 2.4GHz and 5GHz
+          for radio in radio0 radio1; do
+              uci -q get wireless.${radio} || continue
+              uci set wireless.${radio}.country='MY'
+              uci set wireless.${radio}.disabled='0'
+              uci set wireless.default_${radio}.disabled='0'
+              uci set wireless.default_${radio}.ssid='OpenWrt'
+              uci set wireless.default_${radio}.encryption='none'
+              uci -q delete wireless.default_${radio}.key
+          done
+          uci commit wireless
+          wifi reload
+
+          # Configure ZRAM with LZ4 compression
+          uci set system.@system[0].zram_comp_algo='lz4'
+          uci set system.@system[0].zram_size_mb='64'
+          uci commit system
+          /etc/init.d/zram restart
+
+          # Enable TCP BBR congestion control
+          grep -q "net.ipv4.tcp_congestion_control=bbr" /etc/sysctl.conf || echo "net.ipv4.tcp_congestion_control=bbr" >> /etc/sysctl.conf
+          grep -q "net.core.default_qdisc=fq" /etc/sysctl.conf || echo "net.core.default_qdisc=fq" >> /etc/sysctl.conf
+          sysctl -p
+          exit 0
+          EOF
+          chmod +x files/etc/uci-defaults/99-custom-init
+
+      - name: Build firmware image
+        run: |
+          cd "openwrt-imagebuilder-${OPENWRT_VER}-ramips-mt7621.Linux-x86_64"
+          make image PROFILE="xiaomi_mi-router-4a-gigabit" \
+            PACKAGES="luci luci-base luci-compat luci-lua-runtime luci-theme-argon -luci-theme-bootstrap dnsmasq-full -dnsmasq zram-swap kmod-lib-lz4 kmod-tcp-bbr xray-core luci-app-passwall2 kmod-nft-tproxy kmod-nft-socket coreutils-base64 coreutils-nohup curl ip-full luci-lib-jsonc resolveip unzip -v2ray-geoip -v2ray-geosite -geoview -ppp -ppp-mod-pppoe -odhcpd-ipv6only -odhcp6c -ip6tables -kmod-ip6tables" \
+            FILES="files"
+          ls -lh bin/targets/ramips/mt7621/*sysupgrade.bin
+
+      - name: Upload firmware artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: mi-router-4a-gigabit-24.10-firmware
+          path: openwrt-imagebuilder-${{ env.OPENWRT_VER }}-ramips-mt7621.Linux-x86_64/bin/targets/ramips/mt7621/*sysupgrade.bin
