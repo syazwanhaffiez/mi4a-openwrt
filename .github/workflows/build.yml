@@ -29,30 +29,31 @@ jobs:
           IB_DIR="openwrt-imagebuilder-${OPENWRT_VER}-ramips-mt7621.Linux-x86_64"
           mkdir -p "${IB_DIR}/packages" "${IB_DIR}/files" /tmp/xray_repack /tmp/vantage_extract
           PW_BASE="https://master.dl.sourceforge.net/project/openwrt-passwall-build/releases/packages-24.10/mipsel_24kc"
-          UA="Mozilla/5.0 (X11; Linux x86_64)"
 
-          # 1. Fetch passwall_luci index & download luci-app-passwall2
-          PWL_INDEX=$(curl -sL -A "$UA" "${PW_BASE}/passwall_luci/Packages")
-          PW2_IPK=$(echo "$PWL_INDEX" | awk '/^Package: luci-app-passwall2$/,/^$/ {if ($1=="Filename:") print $2}' | head -n 1)
+          # 1. Fetch passwall_luci/Packages.gz and download luci-app-passwall2
+          curl -sfL "${PW_BASE}/passwall_luci/Packages.gz" -o /tmp/pwl_Packages.gz
+          PWL_INDEX=$(zcat /tmp/pwl_Packages.gz)
+          PW2_IPK=$(echo "$PWL_INDEX" | grep -A 20 "^Package: luci-app-passwall2$" | grep -m 1 "^Filename:" | awk '{print $2}')
           echo "PassWall2 IPK: $PW2_IPK"
           [ -n "$PW2_IPK" ]
-          curl -fL -A "$UA" -o "${IB_DIR}/packages/${PW2_IPK}" "${PW_BASE}/passwall_luci/${PW2_IPK}"
+          curl -fL -o "${IB_DIR}/packages/${PW2_IPK}" "${PW_BASE}/passwall_luci/${PW2_IPK}"
 
-          # 2. Fetch passwall_packages index & download helper IPKs
-          PWP_INDEX=$(curl -sL -A "$UA" "${PW_BASE}/passwall_packages/Packages")
+          # 2. Fetch passwall_packages/Packages.gz and download helper IPKs
+          curl -sfL "${PW_BASE}/passwall_packages/Packages.gz" -o /tmp/pwp_Packages.gz
+          PWP_INDEX=$(zcat /tmp/pwp_Packages.gz)
           for pkg in chinadns-ng dns2socks tcping; do
-            PKG_FILE=$(echo "$PWP_INDEX" | awk -v p="$pkg" '$0 == "Package: " p, /^$/ {if ($1=="Filename:") print $2}' | head -n 1)
+            PKG_FILE=$(echo "$PWP_INDEX" | grep -A 20 "^Package: ${pkg}$" | grep -m 1 "^Filename:" | awk '{print $2}')
             if [ -n "$PKG_FILE" ]; then
               echo "Helper IPK ($pkg): $PKG_FILE"
-              curl -fL -A "$UA" -o "${IB_DIR}/packages/${PKG_FILE}" "${PW_BASE}/passwall_packages/${PKG_FILE}"
+              curl -fL -o "${IB_DIR}/packages/${PKG_FILE}" "${PW_BASE}/passwall_packages/${PKG_FILE}"
             fi
           done
 
           # 3. Download xray-core .ipk, UPX-compress binary, and repack as valid .ipk for opkg
-          XRAY_IPK=$(echo "$PWP_INDEX" | awk '/^Package: xray-core$/,/^$/ {if ($1=="Filename:") print $2}' | head -n 1)
+          XRAY_IPK=$(echo "$PWP_INDEX" | grep -A 20 "^Package: xray-core$" | grep -m 1 "^Filename:" | awk '{print $2}')
           echo "Xray IPK: $XRAY_IPK"
           [ -n "$XRAY_IPK" ]
-          curl -fL -A "$UA" -o /tmp/xray_repack/orig.ipk "${PW_BASE}/passwall_packages/${XRAY_IPK}"
+          curl -fL -o /tmp/xray_repack/orig.ipk "${PW_BASE}/passwall_packages/${XRAY_IPK}"
           cd /tmp/xray_repack
           mkdir -p extract data_dir control_dir
           tar -xzf orig.ipk -C extract 2>/dev/null || (cd extract && ar x ../orig.ipk)
@@ -131,4 +132,3 @@ jobs:
         with:
           name: mi-router-4a-gigabit-24.10-firmware
           path: openwrt-imagebuilder-${{ env.OPENWRT_VER }}-ramips-mt7621.Linux-x86_64/bin/targets/ramips/mt7621/*sysupgrade.bin
-          
