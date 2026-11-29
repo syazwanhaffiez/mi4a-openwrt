@@ -45,7 +45,7 @@ jobs:
           IB_ABS="${GITHUB_WORKSPACE}/openwrt-imagebuilder-${OPENWRT_VER}-ramips-mt7621.Linux-x86_64"
           mkdir -p "${IB_ABS}/files/usr/bin" /tmp/pw2_ext /tmp/xray_ext
 
-          # 1. Fetch latest luci-app-passwall2 and trim non-essential files (~300KB+ savings)
+          # 1. Fetch latest luci-app-passwall2 and trim non-essential files
           PW2_BASE="https://downloads.sourceforge.net/project/openwrt-passwall-build/releases/packages-24.10/mipsel_24kc/passwall2"
           curl -fsSL --retry 4 --retry-all-errors --retry-delay 2 "${PW2_BASE}/Packages.gz" -o /tmp/pw2_Packages.gz
           PW2_IPK=$(zcat /tmp/pw2_Packages.gz | tr -d '\r' | grep -E "^Filename: .*luci-app-passwall2_.*\.ipk$" | head -n 1 | awk '{print $2}')
@@ -65,6 +65,7 @@ jobs:
               "${IB_ABS}/files/usr/lib/lua/luci/view/passwall2/server" \
               "${IB_ABS}/files/usr/lib/lua/luci/i18n" \
               "${IB_ABS}/files/usr/share/luci/menu.d" \
+              "${IB_ABS}/files/usr/share/passwall2/rules" \
               2>/dev/null || true
             rm -f \
               "${IB_ABS}/files/etc/config/passwall2_server" \
@@ -168,7 +169,7 @@ jobs:
         run: |
           cd "openwrt-imagebuilder-${OPENWRT_VER}-ramips-mt7621.Linux-x86_64"
           make image PROFILE="xiaomi_mi-router-4a-gigabit" \
-            PACKAGES="luci-app-firewall luci-base luci-compat luci-lua-runtime luci-mod-admin-full dnsmasq-full -dnsmasq zram-swap kmod-lib-lz4 kmod-tcp-bbr kmod-nft-tproxy kmod-nft-socket ip-tiny lua luci-lib-jsonc resolveip -luci-app-package-manager -luci-proto-ipv6 -odhcpd -odhcpd-ipv6only -odhcp6c -ip6tables -kmod-ip6tables -ppp -ppp-mod-pppoe -kmod-ppp -kmod-pppoe" \
+            PACKAGES="luci-app-firewall luci-base luci-compat luci-lua-runtime luci-mod-admin-full dnsmasq-full -dnsmasq zram-swap kmod-lib-lz4 -kmod-lib-zstd kmod-tcp-bbr kmod-nft-tproxy kmod-nft-socket ip-tiny lua luci-lib-jsonc resolveip -luci-app-package-manager -luci-proto-ipv6 -luci-proto-ppp -odhcpd -odhcpd-ipv6only -odhcp6c -ip6tables -kmod-ip6tables -ppp -ppp-mod-pppoe -kmod-ppp -kmod-pppoe -kmod-crypto-des" \
             FILES="files"
           IMG=$(ls bin/targets/ramips/mt7621/*mi-router-4a-gigabit*sysupgrade.bin | head -n 1)
           [ -n "$IMG" ]
