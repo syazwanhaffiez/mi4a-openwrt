@@ -49,16 +49,21 @@ jobs:
             fi
           done
 
-          # 3. Helper function to download, UPX-compress binaries inside, and repack .ipk
+          # 3. Search BOTH passwall2 and passwall_packages indexes, UPX-compress binary, and repack .ipk
           repack_upx_ipk() {
             PKG_NAME="$1"
             BIN_PATH="$2"
+            FEED_DIR="passwall_packages"
             IPK_FILE=$(echo "$PWP_INDEX" | grep -E "^Filename: .*${PKG_NAME}_.*\.ipk$" | head -n 1 | awk '{print $2}')
-            echo "${PKG_NAME} IPK: ${IPK_FILE}"
+            if [ -z "$IPK_FILE" ]; then
+              FEED_DIR="passwall2"
+              IPK_FILE=$(echo "$PW2_INDEX" | grep -E "^Filename: .*${PKG_NAME}_.*\.ipk$" | head -n 1 | awk '{print $2}')
+            fi
+            echo "${PKG_NAME} IPK (${FEED_DIR}): ${IPK_FILE}"
             [ -n "$IPK_FILE" ]
             WORK_DIR="/tmp/repack_${PKG_NAME}"
             mkdir -p "${WORK_DIR}/extract" "${WORK_DIR}/data_dir" "${WORK_DIR}/control_dir"
-            curl -fL -o "${WORK_DIR}/orig.ipk" "${PW_BASE}/passwall_packages/${IPK_FILE}"
+            curl -fL -o "${WORK_DIR}/orig.ipk" "${PW_BASE}/${FEED_DIR}/${IPK_FILE}"
             cd "${WORK_DIR}"
             tar -xzf orig.ipk -C extract 2>/dev/null || (cd extract && ar x ../orig.ipk)
             tar -xf extract/data.tar.* -C data_dir
