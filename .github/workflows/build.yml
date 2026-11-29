@@ -23,32 +23,34 @@ jobs:
           aria2c -x 8 -s 8 --timeout=20 --connect-timeout=15 --max-tries=3 -o "${IB_PREFIX}.tar.zst" "$PRIMARY"
           tar --zstd -xf "${IB_PREFIX}.tar.zst"
 
-      - name: Fetch PassWall2 (patch geoview dep), UPX-repack Xray & bundle Vantage theme
+      - name: Fetch PassWall2 (patch heavy deps), UPX-repack Xray & bundle Vantage theme
         run: |
           set -e
-          IB_DIR="openwrt-imagebuilder-${OPENWRT_VER}-ramips-mt7621.Linux-x86_64"
-          mkdir -p "${IB_DIR}/packages" "${IB_DIR}/files" /tmp/pw2_repack /tmp/xray_repack /tmp/vantage_extract
+          IB_ABS="${GITHUB_WORKSPACE}/openwrt-imagebuilder-${OPENWRT_VER}-ramips-mt7621.Linux-x86_64"
+          mkdir -p "${IB_ABS}/packages" "${IB_ABS}/files" /tmp/pw2_repack /tmp/xray_repack /tmp/vantage_extract
           PW_BASE="https://master.dl.sourceforge.net/project/openwrt-passwall-build/releases/packages-24.10/mipsel_24kc"
 
-          # 1. Fetch passwall2/Packages.gz, download luci-app-passwall2, and strip geoview from Depends
+          # 1. Fetch passwall2/Packages.gz, download luci-app-passwall2, and strip geoview/geoip/geosite from Depends so it fits 16MB flash
           curl -sfL "${PW_BASE}/passwall2/Packages.gz" -o /tmp/pw2_Packages.gz
           PW2_INDEX=$(zcat /tmp/pw2_Packages.gz | tr -d '\r')
           PW2_IPK=$(echo "$PW2_INDEX" | grep -E "^Filename: .*luci-app-passwall2_.*\.ipk$" | head -n 1 | awk '{print $2}')
           echo "PassWall2 IPK: $PW2_IPK"
           [ -n "$PW2_IPK" ]
           curl -fL -o /tmp/pw2_repack/orig.ipk "${PW_BASE}/passwall2/${PW2_IPK}"
-          cd /tmp/pw2_repack
-          mkdir -p extract data_dir control_dir
-          tar -xzf orig.ipk -C extract 2>/dev/null || (cd extract && ar x ../orig.ipk)
-          tar -xf extract/data.tar.* -C data_dir
-          tar -xf extract/control.tar.* -C control_dir
-          sed -i 's/, *geoview//g; s/geoview *, *//g; s/geoview//g' control_dir/control
-          echo "Patched PassWall2 Depends:"
-          grep "^Depends:" control_dir/control || true
-          tar -czf data.tar.gz -C data_dir .
-          tar -czf control.tar.gz -C control_dir .
-          echo "2.0" > debian-binary
-          tar -czf "${GITHUB_WORKSPACE}/${IB_DIR}/packages/${PW2_IPK}" debian-binary control.tar.gz data.tar.gz
+          (
+            cd /tmp/pw2_repack
+            mkdir -p extract data_dir control_dir
+            tar -xzf orig.ipk -C extract 2>/dev/null || (cd extract && ar x ../orig.ipk)
+            tar -xf extract/data.tar.* -C data_dir
+            tar -xf extract/control.tar.* -C control_dir
+            sed -i -E 's/, *(geoview|v2ray-geoip|v2ray-geosite)//g; s/(geoview|v2ray-geoip|v2ray-geosite) *, *//g' control_dir/control
+            echo "Patched PassWall2 Depends:"
+            grep "^Depends:" control_dir/control || true
+            tar -czf data.tar.gz -C data_dir .
+            tar -czf control.tar.gz -C control_dir .
+            echo "2.0" > debian-binary
+            tar -czf "${IB_ABS}/packages/${PW2_IPK}" debian-binary control.tar.gz data.tar.gz
+          )
 
           # 2. Fetch passwall_packages/Packages.gz and download helper IPKs
           curl -sfL "${PW_BASE}/passwall_packages/Packages.gz" -o /tmp/pwp_Packages.gz
@@ -57,7 +59,7 @@ jobs:
             PKG_FILE=$(echo "$PWP_INDEX" | grep -E "^Filename: .*${pkg}_.*\.ipk$" | head -n 1 | awk '{print $2}')
             if [ -n "$PKG_FILE" ]; then
               echo "Helper IPK ($pkg): $PKG_FILE"
-              curl -fL -o "${IB_DIR}/packages/${PKG_FILE}" "${PW_BASE}/passwall_packages/${PKG_FILE}"
+              curl -fL -o "${IB_ABS}/packages/${PKG_FILE}" "${PW_BASE}/passwall_packages/${PKG_FILE}"
             fi
           done
 
@@ -66,16 +68,18 @@ jobs:
           echo "Xray IPK: $XRAY_IPK"
           [ -n "$XRAY_IPK" ]
           curl -fL -o /tmp/xray_repack/orig.ipk "${PW_BASE}/passwall_packages/${XRAY_IPK}"
-          cd /tmp/xray_repack
-          mkdir -p extract data_dir control_dir
-          tar -xzf orig.ipk -C extract 2>/dev/null || (cd extract && ar x ../orig.ipk)
-          tar -xf extract/data.tar.* -C data_dir
-          tar -xf extract/control.tar.* -C control_dir
-          upx --best --lzma data_dir/usr/bin/xray
-          tar -czf data.tar.gz -C data_dir .
-          tar -czf control.tar.gz -C control_dir .
-          echo "2.0" > debian-binary
-          tar -czf "${GITHUB_WORKSPACE}/${IB_DIR}/packages/${XRAY_IPK}" debian-binary control.tar.gz data.tar.gz
+          (
+            cd /tmp/xray_repack
+            mkdir -p extract data_dir control_dir
+            tar -xzf orig.ipk -C extract 2>/dev/null || (cd extract && ar x ../orig.ipk)
+            tar -xf extract/data.tar.* -C data_dir
+            tar -xf extract/control.tar.* -C control_dir
+            upx --best --lzma data_dir/usr/bin/xray
+            tar -czf data.tar.gz -C data_dir .
+            tar -czf control.tar.gz -C control_dir .
+            echo "2.0" > debian-binary
+            tar -czf "${IB_ABS}/packages/${XRAY_IPK}" debian-binary control.tar.gz data.tar.gz
+          )
 
           # 4. Download luci-theme-vantage .ipk and extract into rootfs overlay (files/)
           VANTAGE_TAG=$(curl -sL "https://github.com/anothaDev/luci-theme-vantage/releases" | grep -oE '/anothaDev/luci-theme-vantage/releases/tag/[^"/?#]+' | head -n 1 | awk -F'/' '{print $NF}')
@@ -83,13 +87,15 @@ jobs:
           if [ -n "$VANTAGE_PATH" ]; then
             echo "Vantage URL: https://github.com${VANTAGE_PATH}"
             curl -fL -o /tmp/vantage_extract/vantage.ipk "https://github.com${VANTAGE_PATH}"
-            cd /tmp/vantage_extract
-            tar -xzf vantage.ipk 2>/dev/null || ar x vantage.ipk
-            tar -xf data.tar.* -C "${GITHUB_WORKSPACE}/${IB_DIR}/files/"
+            (
+              cd /tmp/vantage_extract
+              tar -xzf vantage.ipk 2>/dev/null || ar x vantage.ipk
+              tar -xf data.tar.* -C "${IB_ABS}/files/"
+            )
             echo "Vantage theme extracted into files/ successfully"
           fi
 
-          ls -lh "${GITHUB_WORKSPACE}/${IB_DIR}/packages/"
+          ls -lh "${IB_ABS}/packages/"
 
       - name: Add open Wi-Fi, Vantage theme, LZ4 ZRAM & BBR first-boot script
         run: |
@@ -135,7 +141,7 @@ jobs:
         run: |
           cd "openwrt-imagebuilder-${OPENWRT_VER}-ramips-mt7621.Linux-x86_64"
           make image PROFILE="xiaomi_mi-router-4a-gigabit" \
-            PACKAGES="luci luci-base luci-compat luci-lua-runtime -luci-proto-ppp -luci-proto-ipv6 dnsmasq-full -dnsmasq zram-swap kmod-lib-lz4 kmod-tcp-bbr xray-core luci-app-passwall2 kmod-nft-tproxy kmod-nft-socket coreutils-base64 coreutils-nohup curl ip-full luci-lib-jsonc resolveip unzip -v2ray-geoip -v2ray-geosite -ppp -ppp-mod-pppoe -odhcpd-ipv6only -odhcp6c -ip6tables -kmod-ip6tables" \
+            PACKAGES="luci luci-base luci-compat luci-lua-runtime -luci-proto-ppp -luci-proto-ipv6 dnsmasq-full -dnsmasq zram-swap kmod-lib-lz4 kmod-tcp-bbr xray-core luci-app-passwall2 kmod-nft-tproxy kmod-nft-socket coreutils-base64 coreutils-nohup curl ip-full luci-lib-jsonc resolveip unzip -v2ray-geoip -v2ray-geosite -geoview -ppp -ppp-mod-pppoe -odhcpd-ipv6only -odhcp6c -ip6tables -kmod-ip6tables" \
             FILES="files"
           ls -lh bin/targets/ramips/mt7621/*sysupgrade.bin
 
