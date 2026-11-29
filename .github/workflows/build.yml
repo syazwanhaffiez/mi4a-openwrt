@@ -57,7 +57,7 @@ jobs:
             aria2c -c -x 4 -s 4 --timeout=30 --max-tries=5 --retry-wait=3 -d "${IB_ABS}/packages" -o "${TCPING_FILE}" "${PW_BASE}/passwall_packages/${TCPING_FILE}"
           fi
 
-          # 3. Download xray-core .ipk with multi-connection resume and UPX-compress binary (~20s)
+          # 3. Download xray-core .ipk and UPX-compress with full LZMA dictionary (no --small)
           XRAY_IPK=$(echo "$PWP_INDEX" | grep -E "^Filename: .*xray-core_.*\.ipk$" | head -n 1 | awk '{print $2}')
           echo "Xray IPK: $XRAY_IPK"
           [ -n "$XRAY_IPK" ]
@@ -68,7 +68,7 @@ jobs:
             tar -xzf orig.ipk -C extract 2>/dev/null || (cd extract && ar x ../orig.ipk)
             tar -xf extract/data.tar.* -C data_dir
             tar -xf extract/control.tar.* -C control_dir
-            upx -9 --lzma --small data_dir/usr/bin/xray
+            upx -9 --lzma data_dir/usr/bin/xray
             tar -czf data.tar.gz -C data_dir .
             tar -czf control.tar.gz -C control_dir .
             echo "2.0" > debian-binary
