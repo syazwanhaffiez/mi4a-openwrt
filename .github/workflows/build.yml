@@ -1,4 +1,4 @@
-name: Build Mi Router 4A Gigabit OpenWrt 23.05
+name: Build Mi Router 4A Gigabit OpenWrt Image
 
 on:
   workflow_dispatch:
@@ -12,26 +12,28 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y build-essential libncurses-dev zlib1g-dev gawk git gettext libssl-dev xsltproc rsync wget unzip python3 zstd jq curl aria2 upx-ucl
 
-      - name: Download OpenWrt 23.05 ImageBuilder (with mirror fallback)
+      - name: Download OpenWrt ImageBuilder (with retry and fallback)
         run: |
           set -e
-          LATEST_2305=$(curl -s --max-time 15 https://downloads.openwrt.org/releases/ | grep -oE '23\.05\.[0-9]+' | sort -V | tail -n 1 || true)
-          LATEST_2305=${LATEST_2305:-23.05.6}
-          echo "Detected OpenWrt version: $LATEST_2305"
-          echo "OPENWRT_VER=$LATEST_2305" >> $GITHUB_ENV
+          VER=$(curl -s --max-time 15 https://downloads.openwrt.org/releases/ | grep -oE '24\.10\.[0-9]+' | sort -V | tail -n 1 || true)
+          VER=${VER:-24.10.8}
+          echo "Using OpenWrt version: $VER"
+          echo "OPENWRT_VER=$VER" >> $GITHUB_ENV
 
-          IB_PREFIX="openwrt-imagebuilder-${LATEST_2305}-ramips-mt7621.Linux-x86_64"
-          REL_PATH="releases/${LATEST_2305}/targets/ramips/mt7621/${IB_PREFIX}.tar.zst"
+          IB_PREFIX="openwrt-imagebuilder-${VER}-ramips-mt7621.Linux-x86_64"
+          REL_PATH="releases/${VER}/targets/ramips/mt7621/${IB_PREFIX}.tar.zst"
 
-          MIRRORS="https://downloads.openwrt.org/${REL_PATH} https://archive.openwrt.org/${REL_PATH} https://mirrors.tuna.tsinghua.edu.cn/openwrt/${REL_PATH}"
           DOWNLOADED=0
-          for URL in $MIRRORS; do
-            echo "Trying mirror: $URL"
-            if aria2c -x 4 -s 4 --timeout=25 --connect-timeout=15 --max-tries=4 --retry-wait=5 -o "${IB_PREFIX}.tar.zst" "$URL"; then
-              DOWNLOADED=1
-              break
+          for BASE in "https://downloads.openwrt.org" "https://archive.openwrt.org"; do
+            URL="${BASE}/${REL_PATH}"
+            echo "Trying: $URL"
+            if curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 15 --max-time 180 -o "${IB_PREFIX}.tar.zst" "$URL"; then
+              if [ -s "${IB_PREFIX}.tar.zst" ]; then
+                DOWNLOADED=1
+                break
+              fi
             fi
-            rm -f "${IB_PREFIX}.tar.zst" "${IB_PREFIX}.tar.zst.aria2"
+            rm -f "${IB_PREFIX}.tar.zst"
           done
 
           [ "$DOWNLOADED" -eq 1 ]
@@ -42,15 +44,15 @@ jobs:
           set -e
           IB_ABS="${GITHUB_WORKSPACE}/openwrt-imagebuilder-${OPENWRT_VER}-ramips-mt7621.Linux-x86_64"
           mkdir -p "${IB_ABS}/packages" "${IB_ABS}/files" /tmp/pw2_extract /tmp/xray_repack /tmp/vantage_extract
-          PW_BASE="https://master.dl.sourceforge.net/project/openwrt-passwall-build/releases/packages-23.05/mipsel_24kc"
+          PW_BASE="https://master.dl.sourceforge.net/project/openwrt-passwall-build/releases/packages-24.10/mipsel_24kc"
 
           # 1. Fetch passwall2/Packages.gz and extract trimmed luci-app-passwall2 into files/
-          curl -sfL --retry 3 "${PW_BASE}/passwall2/Packages.gz" -o /tmp/pw2_Packages.gz
+          curl -sfL --retry 4 --retry-all-errors --retry-delay 2 "${PW_BASE}/passwall2/Packages.gz" -o /tmp/pw2_Packages.gz
           PW2_INDEX=$(zcat /tmp/pw2_Packages.gz | tr -d '\r')
           PW2_IPK=$(echo "$PW2_INDEX" | grep -E "^Filename: .*luci-app-passwall2_.*\.ipk$" | head -n 1 | awk '{print $2}')
           echo "PassWall2 IPK: $PW2_IPK"
           [ -n "$PW2_IPK" ]
-          aria2c -c -x 4 -s 4 --timeout=30 --max-tries=5 --retry-wait=3 -d /tmp/pw2_extract -o pw2.ipk "${PW_BASE}/passwall2/${PW2_IPK}"
+          curl -fL --retry 5 --retry-all-errors --retry-delay 3 -o /tmp/pw2_extract/pw2.ipk "${PW_BASE}/passwall2/${PW2_IPK}"
           (
             cd /tmp/pw2_extract
             tar -xzf pw2.ipk 2>/dev/null || ar x pw2.ipk
@@ -63,19 +65,19 @@ jobs:
           )
 
           # 2. Fetch passwall_packages/Packages.gz for tcping & xray-core
-          curl -sfL --retry 3 "${PW_BASE}/passwall_packages/Packages.gz" -o /tmp/pwp_Packages.gz
+          curl -sfL --retry 4 --retry-all-errors --retry-delay 2 "${PW_BASE}/passwall_packages/Packages.gz" -o /tmp/pwp_Packages.gz
           PWP_INDEX=$(zcat /tmp/pwp_Packages.gz | tr -d '\r')
           TCPING_FILE=$(echo "$PWP_INDEX" | grep -E "^Filename: .*tcping_.*\.ipk$" | head -n 1 | awk '{print $2}')
           if [ -n "$TCPING_FILE" ]; then
             echo "Helper IPK (tcping): $TCPING_FILE"
-            aria2c -c -x 4 -s 4 --timeout=30 --max-tries=5 --retry-wait=3 -d "${IB_ABS}/packages" -o "${TCPING_FILE}" "${PW_BASE}/passwall_packages/${TCPING_FILE}"
+            curl -fL --retry 5 --retry-all-errors --retry-delay 3 -o "${IB_ABS}/packages/${TCPING_FILE}" "${PW_BASE}/passwall_packages/${TCPING_FILE}"
           fi
 
           # 3. Download xray-core .ipk and UPX-compress binary
           XRAY_IPK=$(echo "$PWP_INDEX" | grep -E "^Filename: .*xray-core_.*\.ipk$" | head -n 1 | awk '{print $2}')
           echo "Xray IPK: $XRAY_IPK"
           [ -n "$XRAY_IPK" ]
-          aria2c -c -x 4 -s 4 --timeout=30 --max-tries=5 --retry-wait=3 -d /tmp/xray_repack -o orig.ipk "${PW_BASE}/passwall_packages/${XRAY_IPK}"
+          curl -fL --retry 5 --retry-all-errors --retry-delay 3 -o /tmp/xray_repack/orig.ipk "${PW_BASE}/passwall_packages/${XRAY_IPK}"
           (
             cd /tmp/xray_repack
             mkdir -p extract data_dir control_dir
@@ -94,7 +96,7 @@ jobs:
           VANTAGE_PATH=$(curl -sL "https://github.com/anothaDev/luci-theme-vantage/releases/expanded_assets/${VANTAGE_TAG}" | grep -oE '/anothaDev/luci-theme-vantage/releases/download/[^"]+/luci-theme-vantage_[^"]+_all\.ipk' | head -n 1)
           if [ -n "$VANTAGE_PATH" ]; then
             echo "Vantage URL: https://github.com${VANTAGE_PATH}"
-            curl -fL --retry 3 -o /tmp/vantage_extract/vantage.ipk "https://github.com${VANTAGE_PATH}"
+            curl -fL --retry 4 --retry-all-errors --retry-delay 2 -o /tmp/vantage_extract/vantage.ipk "https://github.com${VANTAGE_PATH}"
             (
               cd /tmp/vantage_extract
               tar -xzf vantage.ipk 2>/dev/null || ar x vantage.ipk
@@ -149,16 +151,16 @@ jobs:
           EOF
           chmod +x "${IB_DIR}/files/etc/uci-defaults/99-custom-init"
 
-      - name: Build OpenWrt 23.05 firmware image (with PassWall2 & xray-core)
+      - name: Build lean nftables-native firmware image
         run: |
           cd "openwrt-imagebuilder-${OPENWRT_VER}-ramips-mt7621.Linux-x86_64"
           make image PROFILE="xiaomi_mi-router-4a-gigabit" \
-            PACKAGES="opkg uhttpd uhttpd-mod-ubus uclient-fetch libustream-mbedtls ca-bundle luci-app-package-manager luci-app-firewall luci-base luci-compat luci-lua-runtime luci-mod-admin-full -luci-theme-bootstrap -luci-proto-ppp -luci-proto-ipv6 -wpad-basic-mbedtls wpad-mini dnsmasq-full -dnsmasq zram-swap kmod-lib-lz4 kmod-tcp-bbr xray-core tcping kmod-nft-tproxy kmod-nft-socket ip-tiny libuci-lua lua luci-lib-jsonc resolveip wireless-regdb -iwinfo -libiwinfo -libiwinfo-data -rpcd-mod-iwinfo -odhcpd -odhcpd-ipv6only -getrandom -urandom-seed -urngd -logd -ubi-utils -ppp -ppp-mod-pppoe -kmod-ppp -kmod-pppoe -odhcp6c -ip6tables -kmod-ip6tables" \
+            PACKAGES="opkg uhttpd uhttpd-mod-ubus uclient-fetch libustream-mbedtls luci-app-package-manager luci-app-firewall luci-base luci-compat luci-lua-runtime luci-mod-admin-full -luci-theme-bootstrap -luci-proto-ppp -luci-proto-ipv6 -wpad-basic-mbedtls wpad-mini dnsmasq-full -dnsmasq zram-swap kmod-lib-lz4 kmod-tcp-bbr xray-core tcping kmod-nft-tproxy kmod-nft-socket ip-tiny libuci-lua lua luci-lib-jsonc resolveip wireless-regdb -ca-bundle -kmod-crypto-des -iwinfo -libiwinfo -libiwinfo-data -rpcd-mod-iwinfo -odhcpd -odhcpd-ipv6only -getrandom -urandom-seed -urngd -logd -ubi-utils -ppp -ppp-mod-pppoe -kmod-ppp -kmod-pppoe -odhcp6c -ip6tables -kmod-ip6tables" \
             FILES="files"
           ls -lh bin/targets/ramips/mt7621/*sysupgrade.bin
 
       - name: Upload firmware artifact
         uses: actions/upload-artifact@v4
         with:
-          name: mi-router-4a-gigabit-23.05-passwall2-xray
+          name: mi-router-4a-gigabit-firmware
           path: openwrt-imagebuilder-${{ env.OPENWRT_VER }}-ramips-mt7621.Linux-x86_64/bin/targets/ramips/mt7621/*sysupgrade.bin
