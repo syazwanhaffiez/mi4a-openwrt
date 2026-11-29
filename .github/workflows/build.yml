@@ -1,4 +1,4 @@
-name: Build JCG Q20 KWrt (MY NTP, Open WiFi, PassWall2 + Xray)
+name: Build Safe Mi 4A Gigabit OpenWrt 24.10 (Auto-Fit PassWall/PW2 + Xray/sing-box + ZRAM LZ4)
 
 on:
   workflow_dispatch:
@@ -7,87 +7,158 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout repo
-        uses: actions/checkout@v4
-
       - name: Install build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential clang flex bison g++ gawk gcc-multilib gettext git libncurses5-dev libssl-dev texinfo unzip zlib1g-dev zstd jq curl aria2 upx-ucl rsync python3
+          sudo apt-get install -y build-essential libncurses-dev zlib1g-dev gawk git gettext libssl-dev xsltproc rsync wget unzip python3 zstd jq curl aria2 upx-ucl
 
-      - name: Clone KWrt repository
-        run: |
-          git clone --depth 1 https://github.com/kiddin9/KWrt.git kwrt
-          cd kwrt
-          ./scripts/feeds update -a
-          ./scripts/feeds install -a
-
-      - name: Prepare custom files (MY NTP/TZ, no password, open WiFi, PassWall2 + Xray)
+      - name: Download OpenWrt 24.10 ImageBuilder
         run: |
           set -e
-          FILES_DIR="${GITHUB_WORKSPACE}/kwrt/files"
-          mkdir -p "${FILES_DIR}/etc/uci-defaults" "${FILES_DIR}/usr/bin" /tmp/pw2_extract /tmp/xray_latest
+          VER=$(curl -s --max-time 15 https://downloads.openwrt.org/releases/ | grep -oE '24\.10\.[0-9]+' | sort -V | tail -n 1 || true)
+          VER=${VER:-24.10.8}
+          echo "Using OpenWrt version: $VER"
+          echo "OPENWRT_VER=$VER" >> $GITHUB_ENV
 
-          # 1. Fetch trimmed latest PassWall2
+          IB_PREFIX="openwrt-imagebuilder-${VER}-ramips-mt7621.Linux-x86_64"
+          REL_PATH="releases/${VER}/targets/ramips/mt7621/${IB_PREFIX}.tar.zst"
+
+          DOWNLOADED=0
+          for BASE in "https://downloads.openwrt.org" "https://archive.openwrt.org"; do
+            URL="${BASE}/${REL_PATH}"
+            echo "Trying: $URL"
+            if curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 15 --max-time 180 -o "${IB_PREFIX}.tar.zst" "$URL"; then
+              if [ -s "${IB_PREFIX}.tar.zst" ]; then
+                DOWNLOADED=1
+                break
+              fi
+            fi
+            rm -f "${IB_PREFIX}.tar.zst"
+          done
+
+          [ "$DOWNLOADED" -eq 1 ]
+          tar --zstd -xf "${IB_PREFIX}.tar.zst"
+
+      - name: Download and prepare PassWall2, PassWall, Xray, and sing-box staging
+        run: |
+          set -e
+          mkdir -p /tmp/stage/passwall2 /tmp/stage/passwall /tmp/stage/cores /tmp/work
+
+          # 1. Stage trimmed PassWall 2
           PW2_BASE="https://master.dl.sourceforge.net/project/openwrt-passwall-build/releases/packages-24.10/mipsel_24kc/passwall2"
-          curl -sfL --retry 4 --retry-all-errors --retry-delay 2 "${PW2_BASE}/Packages.gz" -o /tmp/pw2_Packages.gz
-          PW2_IPK=$(zcat /tmp/pw2_Packages.gz | tr -d '\r' | grep -E "^Filename: .*luci-app-passwall2_.*\.ipk$" | head -n 1 | awk '{print $2}')
-          echo "PassWall2 IPK: $PW2_IPK"
+          curl -sfL --retry 4 --retry-all-errors --retry-delay 2 "${PW2_BASE}/Packages.gz" -o /tmp/work/pw2_Packages.gz
+          PW2_IPK=$(zcat /tmp/work/pw2_Packages.gz | tr -d '\r' | grep -E "^Filename: .*luci-app-passwall2_.*\.ipk$" | head -n 1 | awk '{print $2}')
           [ -n "$PW2_IPK" ]
-          curl -fL --retry 5 --retry-all-errors --retry-delay 3 -o /tmp/pw2_extract/pw2.ipk "${PW2_BASE}/${PW2_IPK}"
+          curl -fL --retry 5 --retry-all-errors --retry-delay 3 -o /tmp/work/pw2.ipk "${PW2_BASE}/${PW2_IPK}"
           (
-            cd /tmp/pw2_extract
-            tar -xzf pw2.ipk 2>/dev/null || ar x pw2.ipk
-            tar -xf data.tar.* -C "${FILES_DIR}/"
+            mkdir -p /tmp/work/pw2_ext
+            cd /tmp/work/pw2_ext
+            tar -xzf /tmp/work/pw2.ipk 2>/dev/null || ar x /tmp/work/pw2.ipk
+            tar -xf data.tar.* -C /tmp/stage/passwall2/
             rm -rf \
-              "${FILES_DIR}/usr/lib/lua/luci/model/cbi/passwall2/server" \
-              "${FILES_DIR}/usr/lib/lua/luci/view/passwall2/server" \
+              /tmp/stage/passwall2/usr/lib/lua/luci/model/cbi/passwall2/server \
+              /tmp/stage/passwall2/usr/lib/lua/luci/view/passwall2/server \
               2>/dev/null || true
             rm -f \
-              "${FILES_DIR}/etc/config/passwall2_server" \
-              "${FILES_DIR}/etc/init.d/passwall2_server" \
-              "${FILES_DIR}/usr/share/ucitrack/luci-app-passwall2-server.json" \
-              "${FILES_DIR}/usr/lib/lua/luci/passwall2/server_app.lua" \
-              "${FILES_DIR}/usr/share/passwall2/iptables.sh" \
-              "${FILES_DIR}/usr/share/passwall2/subscribe.lua" \
-              "${FILES_DIR}/usr/lib/lua/luci/view/passwall2/node_list/link_share_man.htm" \
-              "${FILES_DIR}/www/luci-static/resources/qrcode.min.js" \
-              "${FILES_DIR}/usr/lib/lua/luci/view/passwall2/global/faq.htm" \
-              "${FILES_DIR}/usr/lib/lua/luci/model/cbi/passwall2/client/type/sing-box.lua" \
-              "${FILES_DIR}/usr/lib/lua/luci/model/cbi/passwall2/client/type/hysteria2.lua" \
-              "${FILES_DIR}/usr/lib/lua/luci/model/cbi/passwall2/client/type/naive.lua" \
-              "${FILES_DIR}/usr/lib/lua/luci/model/cbi/passwall2/client/type/tuic.lua" \
-              "${FILES_DIR}/usr/lib/lua/luci/model/cbi/passwall2/client/type/ss.lua" \
-              "${FILES_DIR}/usr/lib/lua/luci/model/cbi/passwall2/client/type/ss-rust.lua" \
-              "${FILES_DIR}/usr/lib/lua/luci/model/cbi/passwall2/client/type/ssr.lua" \
-              "${FILES_DIR}/usr/lib/lua/luci/passwall2/util_sing-box.lua" \
-              "${FILES_DIR}/usr/lib/lua/luci/passwall2/util_hysteria2.lua" \
-              "${FILES_DIR}/usr/lib/lua/luci/passwall2/util_naiveproxy.lua" \
-              "${FILES_DIR}/usr/lib/lua/luci/passwall2/util_tuic.lua" \
-              "${FILES_DIR}/usr/lib/lua/luci/passwall2/util_shadowsocks.lua" \
+              /tmp/stage/passwall2/etc/config/passwall2_server \
+              /tmp/stage/passwall2/etc/init.d/passwall2_server \
+              /tmp/stage/passwall2/usr/share/ucitrack/luci-app-passwall2-server.json \
+              /tmp/stage/passwall2/usr/lib/lua/luci/passwall2/server_app.lua \
+              /tmp/stage/passwall2/usr/share/passwall2/iptables.sh \
+              /tmp/stage/passwall2/usr/share/passwall2/subscribe.lua \
+              /tmp/stage/passwall2/usr/lib/lua/luci/view/passwall2/node_list/link_share_man.htm \
+              /tmp/stage/passwall2/www/luci-static/resources/qrcode.min.js \
+              /tmp/stage/passwall2/usr/lib/lua/luci/view/passwall2/global/faq.htm \
               2>/dev/null || true
-            find "${FILES_DIR}" -type f -name "*.sh" -exec chmod +x {} + 2>/dev/null || true
+            find /tmp/stage/passwall2 -type f -name "*.sh" -exec chmod +x {} + 2>/dev/null || true
           )
 
-          # 2. Fetch latest Xray-core softfloat & UPX-pack
+          # 2. Stage trimmed PassWall (fallback UI)
+          PW_BASE="https://master.dl.sourceforge.net/project/openwrt-passwall-build/releases/packages-24.10/mipsel_24kc/passwall"
+          curl -sfL --retry 4 --retry-all-errors --retry-delay 2 "${PW_BASE}/Packages.gz" -o /tmp/work/pw_Packages.gz
+          PW_IPK=$(zcat /tmp/work/pw_Packages.gz | tr -d '\r' | grep -E "^Filename: .*luci-app-passwall_.*\.ipk$" | head -n 1 | awk '{print $2}')
+          [ -n "$PW_IPK" ]
+          curl -fL --retry 5 --retry-all-errors --retry-delay 3 -o /tmp/work/pw.ipk "${PW_BASE}/${PW_IPK}"
+          (
+            mkdir -p /tmp/work/pw_ext
+            cd /tmp/work/pw_ext
+            tar -xzf /tmp/work/pw.ipk 2>/dev/null || ar x /tmp/work/pw.ipk
+            tar -xf data.tar.* -C /tmp/stage/passwall/
+            rm -rf \
+              /tmp/stage/passwall/usr/lib/lua/luci/model/cbi/passwall/server \
+              /tmp/stage/passwall/usr/lib/lua/luci/view/passwall/server \
+              2>/dev/null || true
+            rm -f \
+              /tmp/stage/passwall/etc/config/passwall_server \
+              /tmp/stage/passwall/etc/init.d/passwall_server \
+              /tmp/stage/passwall/usr/share/ucitrack/luci-app-passwall-server.json \
+              /tmp/stage/passwall/usr/lib/lua/luci/passwall/server_app.lua \
+              /tmp/stage/passwall/usr/share/passwall/iptables.sh \
+              /tmp/stage/passwall/usr/share/passwall/subscribe.lua \
+              /tmp/stage/passwall/usr/lib/lua/luci/view/passwall/node_list/link_share_man.htm \
+              /tmp/stage/passwall/www/luci-static/resources/qrcode.min.js \
+              /tmp/stage/passwall/usr/lib/lua/luci/view/passwall/global/faq.htm \
+              2>/dev/null || true
+            find /tmp/stage/passwall -type f -name "*.sh" -exec chmod +x {} + 2>/dev/null || true
+          )
+
+          # 3. Stage UPX-packed soft-float Xray-core
           XRAY_TAG=$(curl -sfL --retry 3 --retry-delay 2 "https://api.github.com/repos/XTLS/Xray-core/releases?per_page=10" | jq -r '[.[] | select(.draft == false)][0].tag_name // empty')
           [ -n "$XRAY_TAG" ]
-          curl -fL --retry 5 --retry-all-errors --retry-delay 3 -o /tmp/xray_latest/xray.zip "https://github.com/XTLS/Xray-core/releases/download/${XRAY_TAG}/Xray-linux-mips32le.zip"
+          curl -fL --retry 5 --retry-all-errors --retry-delay 3 -o /tmp/work/xray.zip "https://github.com/XTLS/Xray-core/releases/download/${XRAY_TAG}/Xray-linux-mips32le.zip"
           (
-            cd /tmp/xray_latest
-            unzip -q xray.zip -d extract
-            if [ -f extract/xray_softfloat ]; then
-              cp -f extract/xray_softfloat "${FILES_DIR}/usr/bin/xray"
+            mkdir -p /tmp/work/xray_ext
+            cd /tmp/work/xray_ext
+            unzip -q /tmp/work/xray.zip -d .
+            if [ -f xray_softfloat ]; then
+              cp -f xray_softfloat /tmp/stage/cores/xray
             else
-              cp -f extract/xray "${FILES_DIR}/usr/bin/xray"
+              cp -f xray /tmp/stage/cores/xray
             fi
-            chmod +x "${FILES_DIR}/usr/bin/xray"
-            upx -9 --lzma "${FILES_DIR}/usr/bin/xray"
-            upx -t "${FILES_DIR}/usr/bin/xray"
+            chmod +x /tmp/stage/cores/xray
+            upx -9 --lzma /tmp/stage/cores/xray
+            upx -t /tmp/stage/cores/xray
+            ls -lh /tmp/stage/cores/xray
           )
 
-          # 3. First-boot script
-          cat << 'EOF' > "${FILES_DIR}/etc/uci-defaults/99-custom-init"
+          # 4. Stage UPX-packed soft-float sing-box
+          SB_TAG=$(curl -sfL --retry 3 --retry-delay 2 "https://api.github.com/repos/SagerNet/sing-box/releases?per_page=10" | jq -r '[.[] | select(.draft == false and .prerelease == false)][0].tag_name // empty')
+          [ -n "$SB_TAG" ]
+          SB_VER="${SB_TAG#v}"
+          curl -fL --retry 5 --retry-all-errors --retry-delay 3 -o /tmp/work/sb.tar.gz "https://github.com/SagerNet/sing-box/releases/download/${SB_TAG}/sing-box-${SB_VER}-linux-mipsle-softfloat.tar.gz"
+          (
+            mkdir -p /tmp/work/sb_ext
+            cd /tmp/work/sb_ext
+            tar -xzf /tmp/work/sb.tar.gz
+            SB_BIN=$(find . -name "sing-box" -type f | head -n 1)
+            [ -n "$SB_BIN" ]
+            cp -f "$SB_BIN" /tmp/stage/cores/sing-box
+            chmod +x /tmp/stage/cores/sing-box
+            upx -9 --lzma /tmp/stage/cores/sing-box
+            upx -t /tmp/stage/cores/sing-box
+            ls -lh /tmp/stage/cores/sing-box
+          )
+
+      - name: Auto-select and build first combination that fits <= 15,204,352 bytes
+        run: |
+          set -e
+          IB_ABS="${GITHUB_WORKSPACE}/openwrt-imagebuilder-${OPENWRT_VER}-ramips-mt7621.Linux-x86_64"
+          MAX_BYTES=15204352
+          BUILT_OK=0
+
+          for COMBO in "passwall2:xray" "passwall:xray" "passwall2:sing-box" "passwall:sing-box"; do
+            UI="${COMBO%%:*}"
+            CORE="${COMBO##*:}"
+            echo "=== Testing combination: ${UI} + ${CORE} ==="
+
+            rm -rf "${IB_ABS}/files" "${IB_ABS}/bin"
+            mkdir -p "${IB_ABS}/files/usr/bin" "${IB_ABS}/files/etc/uci-defaults"
+
+            cp -a "/tmp/stage/${UI}/." "${IB_ABS}/files/"
+            cp -f "/tmp/stage/cores/${CORE}" "${IB_ABS}/files/usr/bin/${CORE}"
+            chmod +x "${IB_ABS}/files/usr/bin/${CORE}"
+
+            cat << EOF > "${IB_ABS}/files/etc/uci-defaults/99-custom-init"
           #!/bin/sh
           passwd -d root 2>/dev/null || true
 
@@ -107,22 +178,22 @@ jobs:
           /etc/init.d/zram restart
 
           for radio in radio0 radio1; do
-              uci -q get wireless.${radio} || continue
-              uci set wireless.${radio}.country='MY'
-              uci set wireless.${radio}.disabled='0'
-              uci set wireless.default_${radio}.disabled='0'
-              uci set wireless.default_${radio}.ssid='OpenWrt'
-              uci set wireless.default_${radio}.encryption='none'
-              uci -q delete wireless.default_${radio}.key
+              uci -q get wireless.\${radio} || continue
+              uci set wireless.\${radio}.country='MY'
+              uci set wireless.\${radio}.disabled='0'
+              uci set wireless.default_\${radio}.disabled='0'
+              uci set wireless.default_\${radio}.ssid='OpenWrt'
+              uci set wireless.default_\${radio}.encryption='none'
+              uci -q delete wireless.default_\${radio}.key
           done
           uci commit wireless
           wifi reload
 
-          chmod +x /usr/bin/xray 2>/dev/null || true
-          mkdir -p /tmp/etc/passwall2 /var/etc/passwall2
-          if [ -f /etc/init.d/passwall2 ]; then
-              chmod +x /etc/init.d/passwall2
-              /etc/init.d/passwall2 enable
+          chmod +x /usr/bin/${CORE} 2>/dev/null || true
+          mkdir -p /tmp/etc/${UI} /var/etc/${UI}
+          if [ -f /etc/init.d/${UI} ]; then
+              chmod +x /etc/init.d/${UI}
+              /etc/init.d/${UI} enable
           fi
           rm -rf /tmp/luci-indexcache /tmp/luci-modulecache
 
@@ -131,23 +202,31 @@ jobs:
           sysctl -p
           exit 0
           EOF
-          chmod +x "${FILES_DIR}/etc/uci-defaults/99-custom-init"
+            chmod +x "${IB_ABS}/files/etc/uci-defaults/99-custom-init"
 
-      - name: Configure and compile KWrt for JCG Q20
-        run: |
-          cd kwrt
-          cat << 'EOF' > .config
-          CONFIG_TARGET_ramips=y
-          CONFIG_TARGET_ramips_mt7621=y
-          CONFIG_TARGET_ramips_mt7621_DEVICE_jcg_q20=y
-          EOF
-          make defconfig
-          make download -j$(nproc)
-          make -j$(nproc) || make -j1 V=s
-          ls -lh bin/targets/ramips/mt7621/*jcg_q20*
+            (
+              cd "$IB_ABS"
+              make image PROFILE="xiaomi_mi-router-4a-gigabit" \
+                PACKAGES="luci-app-firewall luci-base luci-compat luci-lua-runtime luci-mod-admin-full dnsmasq-full -dnsmasq zram-swap kmod-lib-lz4 kmod-tcp-bbr kmod-nft-tproxy kmod-nft-socket ip-tiny lua luci-lib-jsonc resolveip -luci-app-package-manager -luci-proto-ipv6 -odhcpd -odhcpd-ipv6only -odhcp6c -ip6tables -kmod-ip6tables" \
+                FILES="files"
+            ) || continue
 
-      - name: Upload KWrt firmware artifact
+            IMG=$(ls "${IB_ABS}"/bin/targets/ramips/mt7621/*mi-router-4a-gigabit*sysupgrade.bin 2>/dev/null | head -n 1 || true)
+            if [ -n "$IMG" ] && [ -f "$IMG" ]; then
+              SZ=$(stat -c%s "$IMG")
+              echo "Built ${UI} + ${CORE}: ${SZ} bytes (limit: ${MAX_BYTES})"
+              if [ "$SZ" -le "$MAX_BYTES" ]; then
+                echo "SELECTED_COMBO=${UI}-${CORE}" >> $GITHUB_ENV
+                BUILT_OK=1
+                break
+              fi
+            fi
+          done
+
+          [ "$BUILT_OK" -eq 1 ]
+
+      - name: Upload verified Mi 4A Gigabit firmware artifact
         uses: actions/upload-artifact@v4
         with:
-          name: kwrt-jcg-q20-passwall2-xray
-          path: kwrt/bin/targets/ramips/mt7621/*jcg_q20*
+          name: mi4a-gigabit-${{ env.SELECTED_COMBO }}-zram-lz4
+          path: openwrt-imagebuilder-${{ env.OPENWRT_VER }}-ramips-mt7621.Linux-x86_64/bin/targets/ramips/mt7621/*mi-router-4a-gigabit*sysupgrade.bin
