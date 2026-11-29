@@ -29,6 +29,7 @@ jobs:
           IB_DIR="openwrt-imagebuilder-${OPENWRT_VER}-ramips-mt7621.Linux-x86_64"
           mkdir -p "${IB_DIR}/packages" "${IB_DIR}/files" /tmp/vantage_extract
           PW_BASE="https://master.dl.sourceforge.net/project/openwrt-passwall-build/releases/packages-24.10/mipsel_24kc"
+          OW_PKG_BASE="https://downloads.openwrt.org/releases/${OPENWRT_VER}/packages/mipsel_24kc/packages"
 
           # 1. Fetch passwall2/Packages.gz and download luci-app-passwall2
           curl -sfL "${PW_BASE}/passwall2/Packages.gz" -o /tmp/pw2_Packages.gz
@@ -49,26 +50,40 @@ jobs:
             fi
           done
 
-          # 3. Search BOTH passwall2 and passwall_packages indexes, UPX-compress binary, and repack .ipk
+          # 3. Fetch official OpenWrt 24.10 packages index for geoview
+          curl -sfL "${OW_PKG_BASE}/Packages.gz" -o /tmp/ow_Packages.gz
+          OW_INDEX=$(zcat /tmp/ow_Packages.gz | tr -d '\r')
+
+          # Helper function to download from any feed, UPX-compress binary inside, and repack .ipk
           repack_upx_ipk() {
             PKG_NAME="$1"
             BIN_PATH="$2"
-            FEED_DIR="passwall_packages"
-            IPK_FILE=$(echo "$PWP_INDEX" | grep -E "^Filename: .*${PKG_NAME}_.*\.ipk$" | head -n 1 | awk '{print $2}')
-            if [ -z "$IPK_FILE" ]; then
-              FEED_DIR="passwall2"
-              IPK_FILE=$(echo "$PW2_INDEX" | grep -E "^Filename: .*${PKG_NAME}_.*\.ipk$" | head -n 1 | awk '{print $2}')
-            fi
-            echo "${PKG_NAME} IPK (${FEED_DIR}): ${IPK_FILE}"
+            FEED_URL=""
+            IPK_FILE=""
+
+            for pair in "PWP_INDEX:${PW_BASE}/passwall_packages" "PW2_INDEX:${PW_BASE}/passwall2" "OW_INDEX:${OW_PKG_BASE}"; do
+              IDX_VAR="${pair%%:*}"
+              URL_VAL="${pair#*:}"
+              MATCH=$(eval "echo \"\$$IDX_VAR\"" | grep -E "^Filename: .*${PKG_NAME}_.*\.ipk$" | head -n 1 | awk '{print $2}')
+              if [ -n "$MATCH" ]; then
+                IPK_FILE="$MATCH"
+                FEED_URL="$URL_VAL"
+                break
+              fi
+            done
+
+            echo "${PKG_NAME} IPK: ${IPK_FILE:-NOT_FOUND} (${FEED_URL})"
             [ -n "$IPK_FILE" ]
             WORK_DIR="/tmp/repack_${PKG_NAME}"
             mkdir -p "${WORK_DIR}/extract" "${WORK_DIR}/data_dir" "${WORK_DIR}/control_dir"
-            curl -fL -o "${WORK_DIR}/orig.ipk" "${PW_BASE}/${FEED_DIR}/${IPK_FILE}"
+            curl -fL -o "${WORK_DIR}/orig.ipk" "${FEED_URL}/${IPK_FILE}"
             cd "${WORK_DIR}"
             tar -xzf orig.ipk -C extract 2>/dev/null || (cd extract && ar x ../orig.ipk)
             tar -xf extract/data.tar.* -C data_dir
             tar -xf extract/control.tar.* -C control_dir
-            upx --best --lzma "data_dir/${BIN_PATH}"
+            if [ -f "data_dir/${BIN_PATH}" ]; then
+              upx --best --lzma "data_dir/${BIN_PATH}"
+            fi
             tar -czf data.tar.gz -C data_dir .
             tar -czf control.tar.gz -C control_dir .
             echo "2.0" > debian-binary
