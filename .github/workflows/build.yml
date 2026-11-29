@@ -1,3 +1,44 @@
+name: Build Mi Router 4A Gigabit OpenWrt 24.10 (MY NTP, Open WiFi, PassWall2 + Xray)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential libncurses-dev zlib1g-dev gawk git gettext libssl-dev xsltproc rsync wget unzip python3 zstd jq curl aria2 upx-ucl
+
+      - name: Download OpenWrt 24.10 ImageBuilder
+        run: |
+          set -e
+          VER=$(curl -s --max-time 15 https://downloads.openwrt.org/releases/ | grep -oE '24\.10\.[0-9]+' | sort -V | tail -n 1 || true)
+          VER=${VER:-24.10.8}
+          echo "Using OpenWrt version: $VER"
+          echo "OPENWRT_VER=$VER" >> $GITHUB_ENV
+
+          IB_PREFIX="openwrt-imagebuilder-${VER}-ramips-mt7621.Linux-x86_64"
+          REL_PATH="releases/${VER}/targets/ramips/mt7621/${IB_PREFIX}.tar.zst"
+
+          DOWNLOADED=0
+          for BASE in "https://downloads.openwrt.org" "https://archive.openwrt.org"; do
+            URL="${BASE}/${REL_PATH}"
+            echo "Trying: $URL"
+            if curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 15 --max-time 180 -o "${IB_PREFIX}.tar.zst" "$URL"; then
+              if [ -s "${IB_PREFIX}.tar.zst" ]; then
+                DOWNLOADED=1
+                break
+              fi
+            fi
+            rm -f "${IB_PREFIX}.tar.zst"
+          done
+
+          [ "$DOWNLOADED" -eq 1 ]
+          tar --zstd -xf "${IB_PREFIX}.tar.zst"
+
       - name: Fetch latest PassWall2 (trimmed) and latest Xray-core (softfloat, UPX-packed)
         run: |
           set -e
@@ -68,3 +109,72 @@
             upx -t "${IB_ABS}/files/usr/bin/xray"
             ls -lh "${IB_ABS}/files/usr/bin/xray"
           )
+
+      - name: Add first-boot setup script (Malaysia NTP/TZ, no password, open WiFi)
+        run: |
+          IB_DIR="openwrt-imagebuilder-${OPENWRT_VER}-ramips-mt7621.Linux-x86_64"
+          mkdir -p "${IB_DIR}/files/etc/uci-defaults"
+          cat << 'EOF' > "${IB_DIR}/files/etc/uci-defaults/99-custom-init"
+          #!/bin/sh
+          # 1. Remove root/firmware password for first boot (login with empty password)
+          passwd -d root 2>/dev/null || true
+
+          # 2. Set Malaysia timezone (Asia/Kuala_Lumpur, MYT-8) & Malaysia NTP servers
+          uci set system.@system[0].zonename='Asia/Kuala_Lumpur'
+          uci set system.@system[0].timezone='MYT-8'
+          uci set system.@system[0].zram_comp_algo='lz4'
+          uci set system.@system[0].zram_size_mb='64'
+
+          uci set system.ntp.enabled='1'
+          uci set system.ntp.enable_server='1'
+          uci -q delete system.ntp.server
+          uci add_list system.ntp.server='mst.sirim.my'
+          uci add_list system.ntp.server='my.pool.ntp.org'
+          uci add_list system.ntp.server='asia.pool.ntp.org'
+          uci commit system
+          /etc/init.d/sysntpd restart
+          /etc/init.d/zram restart
+
+          # 3. Turn Wi-Fi ON with open password (no encryption) on 2.4GHz and 5GHz
+          for radio in radio0 radio1; do
+              uci -q get wireless.${radio} || continue
+              uci set wireless.${radio}.country='MY'
+              uci set wireless.${radio}.disabled='0'
+              uci set wireless.default_${radio}.disabled='0'
+              uci set wireless.default_${radio}.ssid='OpenWrt'
+              uci set wireless.default_${radio}.encryption='none'
+              uci -q delete wireless.default_${radio}.key
+          done
+          uci commit wireless
+          wifi reload
+
+          # 4. Enable PassWall2 & Xray
+          chmod +x /usr/bin/xray 2>/dev/null || true
+          mkdir -p /tmp/etc/passwall2 /var/etc/passwall2
+          if [ -f /etc/init.d/passwall2 ]; then
+              chmod +x /etc/init.d/passwall2
+              /etc/init.d/passwall2 enable
+          fi
+          rm -rf /tmp/luci-indexcache /tmp/luci-modulecache
+
+          # 5. Enable TCP BBR
+          grep -q "net.ipv4.tcp_congestion_control=bbr" /etc/sysctl.conf || echo "net.ipv4.tcp_congestion_control=bbr" >> /etc/sysctl.conf
+          grep -q "net.core.default_qdisc=fq" /etc/sysctl.conf || echo "net.core.default_qdisc=fq" >> /etc/sysctl.conf
+          sysctl -p
+          exit 0
+          EOF
+          chmod +x "${IB_DIR}/files/etc/uci-defaults/99-custom-init"
+
+      - name: Build firmware image under 15,204,352 bytes
+        run: |
+          cd "openwrt-imagebuilder-${OPENWRT_VER}-ramips-mt7621.Linux-x86_64"
+          make image PROFILE="xiaomi_mi-router-4a-gigabit" \
+            PACKAGES="opkg uhttpd uhttpd-mod-ubus uclient-fetch libustream-mbedtls luci-app-firewall luci-base luci-compat luci-lua-runtime luci-mod-admin-full -luci-app-package-manager -luci-proto-ppp -luci-proto-ipv6 -wpad-basic-mbedtls wpad-mini dnsmasq-full -dnsmasq zram-swap kmod-lib-lz4 kmod-tcp-bbr kmod-nft-tproxy kmod-nft-socket ip-tiny libuci-lua lua luci-lib-jsonc resolveip wireless-regdb -ca-bundle -kmod-crypto-des -iwinfo -libiwinfo -libiwinfo-data -rpcd-mod-iwinfo -odhcpd -odhcpd-ipv6only -getrandom -urandom-seed -urngd -logd -ubi-utils -ppp -ppp-mod-pppoe -kmod-ppp -kmod-pppoe -odhcp6c -ip6tables -kmod-ip6tables" \
+            FILES="files"
+          ls -lh bin/targets/ramips/mt7621/*sysupgrade.bin
+
+      - name: Upload firmware artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: mi-router-4a-gigabit-24.10-my-passwall2-xray
+          path: openwrt-imagebuilder-${{ env.OPENWRT_VER }}-ramips-mt7621.Linux-x86_64/bin/targets/ramips/mt7621/*sysupgrade.bin
