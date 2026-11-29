@@ -23,32 +23,14 @@ jobs:
           aria2c -x 8 -s 8 --timeout=20 --connect-timeout=15 --max-tries=3 -o "${IB_PREFIX}.tar.zst" "$PRIMARY"
           tar --zstd -xf "${IB_PREFIX}.tar.zst"
 
-      - name: Fetch PassWall2 (trimmed overlay), fast-pack Xray, tcping & Vantage theme
+      - name: Fetch Xray (UPX-packed), tcping & Vantage theme (PassWall2 removed)
         run: |
           set -e
           IB_ABS="${GITHUB_WORKSPACE}/openwrt-imagebuilder-${OPENWRT_VER}-ramips-mt7621.Linux-x86_64"
-          mkdir -p "${IB_ABS}/packages" "${IB_ABS}/files" /tmp/pw2_extract /tmp/xray_repack /tmp/vantage_extract
+          mkdir -p "${IB_ABS}/packages" "${IB_ABS}/files" /tmp/xray_repack /tmp/vantage_extract
           PW_BASE="https://master.dl.sourceforge.net/project/openwrt-passwall-build/releases/packages-24.10/mipsel_24kc"
 
-          # 1. Fetch passwall2/Packages.gz and extract trimmed luci-app-passwall2 into files/
-          curl -sfL --retry 3 "${PW_BASE}/passwall2/Packages.gz" -o /tmp/pw2_Packages.gz
-          PW2_INDEX=$(zcat /tmp/pw2_Packages.gz | tr -d '\r')
-          PW2_IPK=$(echo "$PW2_INDEX" | grep -E "^Filename: .*luci-app-passwall2_.*\.ipk$" | head -n 1 | awk '{print $2}')
-          echo "PassWall2 IPK: $PW2_IPK"
-          [ -n "$PW2_IPK" ]
-          aria2c -c -x 4 -s 4 --timeout=30 --max-tries=5 --retry-wait=3 -d /tmp/pw2_extract -o pw2.ipk "${PW_BASE}/passwall2/${PW2_IPK}"
-          (
-            cd /tmp/pw2_extract
-            tar -xzf pw2.ipk 2>/dev/null || ar x pw2.ipk
-            tar -xf data.tar.* -C "${IB_ABS}/files/"
-            rm -f "${IB_ABS}/files/usr/lib/lua/luci/i18n/passwall2."*.lmo
-            rm -f "${IB_ABS}/files/etc/init.d/passwall2_server"
-            find "${IB_ABS}/files/usr/share/passwall2" -maxdepth 1 -type f \
-              \( -name "*singbox*" -o -name "*hysteria*" -o -name "*tuic*" -o -name "*naive*" -o -name "*brook*" -o -name "*trojan*" -o -name "*shadowsocks*" \) \
-              -delete 2>/dev/null || true
-          )
-
-          # 2. Fetch passwall_packages/Packages.gz for tcping & xray-core
+          # 1. Fetch passwall_packages/Packages.gz for tcping & xray-core
           curl -sfL --retry 3 "${PW_BASE}/passwall_packages/Packages.gz" -o /tmp/pwp_Packages.gz
           PWP_INDEX=$(zcat /tmp/pwp_Packages.gz | tr -d '\r')
           TCPING_FILE=$(echo "$PWP_INDEX" | grep -E "^Filename: .*tcping_.*\.ipk$" | head -n 1 | awk '{print $2}')
@@ -57,7 +39,7 @@ jobs:
             aria2c -c -x 4 -s 4 --timeout=30 --max-tries=5 --retry-wait=3 -d "${IB_ABS}/packages" -o "${TCPING_FILE}" "${PW_BASE}/passwall_packages/${TCPING_FILE}"
           fi
 
-          # 3. Download xray-core .ipk and UPX-compress binary (~20s)
+          # 2. Download xray-core .ipk and UPX-compress binary (~20s)
           XRAY_IPK=$(echo "$PWP_INDEX" | grep -E "^Filename: .*xray-core_.*\.ipk$" | head -n 1 | awk '{print $2}')
           echo "Xray IPK: $XRAY_IPK"
           [ -n "$XRAY_IPK" ]
@@ -75,7 +57,7 @@ jobs:
             tar -czf "${IB_ABS}/packages/${XRAY_IPK}" debian-binary control.tar.gz data.tar.gz
           )
 
-          # 4. Download luci-theme-vantage .ipk and extract into rootfs overlay (files/)
+          # 3. Download luci-theme-vantage .ipk and extract into rootfs overlay (files/)
           VANTAGE_TAG=$(curl -sL "https://github.com/anothaDev/luci-theme-vantage/releases" | grep -oE '/anothaDev/luci-theme-vantage/releases/tag/[^"/?#]+' | head -n 1 | awk -F'/' '{print $NF}')
           VANTAGE_PATH=$(curl -sL "https://github.com/anothaDev/luci-theme-vantage/releases/expanded_assets/${VANTAGE_TAG}" | grep -oE '/anothaDev/luci-theme-vantage/releases/download/[^"]+/luci-theme-vantage_[^"]+_all\.ipk' | head -n 1)
           if [ -n "$VANTAGE_PATH" ]; then
@@ -88,7 +70,7 @@ jobs:
             )
           fi
 
-      - name: Add open Wi-Fi, PassWall2 init, Vantage theme, LZ4 ZRAM & BBR first-boot script
+      - name: Add open Wi-Fi, Vantage theme, LZ4 ZRAM & BBR first-boot script
         run: |
           IB_DIR="openwrt-imagebuilder-${OPENWRT_VER}-ramips-mt7621.Linux-x86_64"
           mkdir -p "${IB_DIR}/files/etc/uci-defaults"
@@ -107,11 +89,6 @@ jobs:
           uci commit wireless
           wifi reload
 
-          # Register PassWall2 init script and clear LuCI cache
-          if [ -f /etc/init.d/passwall2 ]; then
-              chmod +x /etc/init.d/passwall2
-              /etc/init.d/passwall2 enable
-          fi
           rm -rf /tmp/luci-indexcache /tmp/luci-modulecache
 
           # Activate Vantage theme if installed
@@ -135,7 +112,7 @@ jobs:
           EOF
           chmod +x "${IB_DIR}/files/etc/uci-defaults/99-custom-init"
 
-      - name: Build lean nftables-native firmware image
+      - name: Build lean nftables-native firmware image (with xray-core, no PassWall2)
         run: |
           cd "openwrt-imagebuilder-${OPENWRT_VER}-ramips-mt7621.Linux-x86_64"
           make image PROFILE="xiaomi_mi-router-4a-gigabit" \
@@ -146,5 +123,5 @@ jobs:
       - name: Upload firmware artifact
         uses: actions/upload-artifact@v4
         with:
-          name: mi-router-4a-gigabit-24.10-firmware
+          name: mi-router-4a-gigabit-24.10-xray-only
           path: openwrt-imagebuilder-${{ env.OPENWRT_VER }}-ramips-mt7621.Linux-x86_64/bin/targets/ramips/mt7621/*sysupgrade.bin
