@@ -140,12 +140,17 @@ jobs:
           cd "openwrt-imagebuilder-${OPENWRT_VER}-ramips-mt7621.Linux-x86_64"
           python3 - << 'PYEOF'
           with open("Makefile", "r") as f:
-              text = f.read()
-          target = "\t$(MAKE) -C target/linux/$(BOARD)/image install"
-          hook = '\tfind $(TARGET_DIR)/usr/bin $(TARGET_DIR)/usr/sbin $(TARGET_DIR)/sbin -type f -size +60k ! -name "busybox" ! -name "procd" ! -name "ubusd" ! -name "netifd" ! -name "dropbear" ! -name "xray" -exec upx --best --lzma {} + 2>/dev/null || true\n' + target
-          assert target in text, "Target line not found in Makefile"
+              lines = f.readlines()
+          new_lines = []
+          patched = False
+          for line in lines:
+              new_lines.append(line)
+              if "Building images..." in line and not patched:
+                  new_lines.append('\tfind $(TARGET_DIR)/usr/bin $(TARGET_DIR)/usr/sbin $(TARGET_DIR)/sbin -type f -size +40k ! -name "busybox" ! -name "procd" ! -name "ubusd" ! -name "netifd" ! -name "dropbear" ! -name "xray" -exec upx --best --lzma {} + 2>/dev/null || true\n')
+                  patched = True
+          assert patched, "Building images line not found in Makefile"
           with open("Makefile", "w") as f:
-              f.write(text.replace(target, hook, 1))
+              f.writelines(new_lines)
           PYEOF
           grep -C 2 "upx --best --lzma" Makefile
 
