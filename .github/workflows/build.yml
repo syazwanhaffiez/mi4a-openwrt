@@ -17,8 +17,14 @@ jobs:
           LATEST_2410=$(curl -s https://downloads.openwrt.org/releases/ | grep -oE '24\.10\.[0-9]+' | sort -V | tail -n 1)
           echo "Detected OpenWrt version: $LATEST_2410"
           echo "OPENWRT_VER=$LATEST_2410" >> $GITHUB_ENV
-          wget -q "https://downloads.openwrt.org/releases/${LATEST_2410}/targets/ramips/mt7621/openwrt-imagebuilder-${LATEST_2410}-ramips-mt7621.Linux-x86_64.tar.xz"
-          tar -xf "openwrt-imagebuilder-${LATEST_2410}-ramips-mt7621.Linux-x86_64.tar.xz"
+          BASE_URL="https://downloads.openwrt.org/releases/${LATEST_2410}/targets/ramips/mt7621"
+          IB_PREFIX="openwrt-imagebuilder-${LATEST_2410}-ramips-mt7621.Linux-x86_64"
+          if wget -q "${BASE_URL}/${IB_PREFIX}.tar.zst"; then
+            tar --zstd -xf "${IB_PREFIX}.tar.zst"
+          else
+            wget -q "${BASE_URL}/${IB_PREFIX}.tar.xz"
+            tar -xf "${IB_PREFIX}.tar.xz"
+          fi
 
       - name: Fetch PassWall2, Xray-core & Argon theme
         run: |
