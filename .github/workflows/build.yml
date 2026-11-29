@@ -135,10 +135,18 @@ jobs:
           EOF
           chmod +x "${IB_DIR}/files/etc/uci-defaults/99-custom-init"
 
-      - name: Compress rootfs binaries & build nftables-native firmware image
+      - name: Patch Makefile for rootfs binary UPX compression & build firmware
         run: |
           cd "openwrt-imagebuilder-${OPENWRT_VER}-ramips-mt7621.Linux-x86_64"
-          find $(TARGET_DIR)/usr/bin $(TARGET_DIR)/usr/sbin $(TARGET_DIR)/sbin -type f -size +60k ! -name "busybox" ! -name "procd" ! -name "ubusd" ! -name "netifd" ! -name "dropbear" ! -name "xray" -exec upx --best --lzma {} + 2>/dev/null || true
+          python3 -c '
+          with open("Makefile", "r") as f:
+              text = f.read()
+          hook = "\tfind $(TARGET_DIR)/usr/bin $(TARGET_DIR)/usr/sbin $(TARGET_DIR)/sbin -type f -size +60k ! -name \"busybox\" ! -name \"procd\" ! -name \"ubusd\" ! -name \"netifd\" ! -name \"dropbear\" ! -name \"xray\" -exec upx --best --lzma {} + 2>/dev/null || true\n\t$(MAKE) -C target/linux/$(BOARD)/image install"
+          text = text.replace("\t$(MAKE) -C target/linux/$(BOARD)/image install", hook)
+          with open("Makefile", "w") as f:
+              f.write(text)
+          '
+          grep -C 2 "upx --best --lzma" Makefile
 
           make image PROFILE="xiaomi_mi-router-4a-gigabit" \
             PACKAGES="opkg uhttpd uhttpd-mod-ubus uclient-fetch libustream-mbedtls ca-bundle luci-app-package-manager luci-base luci-compat luci-lua-runtime luci-mod-admin-full -luci-theme-bootstrap -luci-proto-ppp -luci-proto-ipv6 dnsmasq-full -dnsmasq zram-swap kmod-lib-lz4 kmod-tcp-bbr xray-core tcping kmod-nft-tproxy kmod-nft-socket ip-full libuci-lua lua luci-lib-jsonc resolveip -ppp -ppp-mod-pppoe -kmod-ppp -kmod-pppoe -odhcpd-ipv6only -odhcp6c -ip6tables -kmod-ip6tables" \
