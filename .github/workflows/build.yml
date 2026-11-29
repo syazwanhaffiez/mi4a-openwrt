@@ -1,4 +1,4 @@
-name: Build Mi Router 4A Gigabit OpenWrt 24.10 (MY NTP, Open WiFi, PassWall2 + Xray)
+name: Build JCG Q20 OpenWrt 24.10 (MY NTP, Open WiFi, PassWall2 + Xray)
 
 on:
   workflow_dispatch:
@@ -137,7 +137,7 @@ jobs:
           /etc/init.d/sysntpd restart
           /etc/init.d/zram restart
 
-          # 3. Turn Wi-Fi ON with open password (no encryption) on 2.4GHz and 5GHz
+          # 3. Turn Wi-Fi ON with open password (no encryption) on available radios
           for radio in radio0 radio1; do
               uci -q get wireless.${radio} || continue
               uci set wireless.${radio}.country='MY'
@@ -167,16 +167,16 @@ jobs:
           EOF
           chmod +x "${IB_DIR}/files/etc/uci-defaults/99-custom-init"
 
-      - name: Build firmware image under 15,204,352 bytes
+      - name: Build JCG Q20 firmware image
         run: |
           cd "openwrt-imagebuilder-${OPENWRT_VER}-ramips-mt7621.Linux-x86_64"
-          make image PROFILE="xiaomi_mi-router-4a-gigabit" \
+          make image PROFILE="jcg_q20" \
             PACKAGES="opkg uhttpd uhttpd-mod-ubus -uclient-fetch -libustream-mbedtls luci-app-firewall luci-base luci-compat luci-lua-runtime luci-mod-admin-full -luci-app-package-manager -luci-proto-ppp -luci-proto-ipv6 -wpad-basic-mbedtls wpad-mini dnsmasq-full -dnsmasq zram-swap kmod-lib-lz4 kmod-tcp-bbr kmod-nft-tproxy kmod-nft-socket ip-tiny libuci-lua lua luci-lib-jsonc resolveip wireless-regdb -ca-bundle -kmod-crypto-des -iwinfo -libiwinfo -libiwinfo-data -rpcd-mod-iwinfo -odhcpd -odhcpd-ipv6only -getrandom -urandom-seed -urngd -logd -ubi-utils -ppp -ppp-mod-pppoe -kmod-ppp -kmod-pppoe -odhcp6c -ip6tables -kmod-ip6tables" \
             FILES="files"
-          ls -lh bin/targets/ramips/mt7621/*sysupgrade.bin
+          ls -lh bin/targets/ramips/mt7621/*jcg_q20*sysupgrade.bin
 
       - name: Upload firmware artifact
         uses: actions/upload-artifact@v4
         with:
-          name: mi-router-4a-gigabit-24.10-my-passwall2-xray
-          path: openwrt-imagebuilder-${{ env.OPENWRT_VER }}-ramips-mt7621.Linux-x86_64/bin/targets/ramips/mt7621/*sysupgrade.bin
+          name: jcg-q20-24.10-my-passwall2-xray
+          path: openwrt-imagebuilder-${{ env.OPENWRT_VER }}-ramips-mt7621.Linux-x86_64/bin/targets/ramips/mt7621/*jcg_q20*sysupgrade.bin
