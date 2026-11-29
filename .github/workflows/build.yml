@@ -12,15 +12,29 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y build-essential libncurses-dev zlib1g-dev gawk git gettext libssl-dev xsltproc rsync wget unzip python3 zstd jq curl aria2 upx-ucl
 
-      - name: Download latest OpenWrt 23.05 ImageBuilder
+      - name: Download OpenWrt 23.05 ImageBuilder (with mirror fallback)
         run: |
-          LATEST_2305=$(curl -s --max-time 15 https://downloads.openwrt.org/releases/ | grep -oE '23\.05\.[0-9]+' | sort -V | tail -n 1)
-          LATEST_2305=${LATEST_2305:-23.05.5}
+          set -e
+          LATEST_2305=$(curl -s --max-time 15 https://downloads.openwrt.org/releases/ | grep -oE '23\.05\.[0-9]+' | sort -V | tail -n 1 || true)
+          LATEST_2305=${LATEST_2305:-23.05.6}
           echo "Detected OpenWrt version: $LATEST_2305"
           echo "OPENWRT_VER=$LATEST_2305" >> $GITHUB_ENV
+
           IB_PREFIX="openwrt-imagebuilder-${LATEST_2305}-ramips-mt7621.Linux-x86_64"
-          PRIMARY="https://downloads.openwrt.org/releases/${LATEST_2305}/targets/ramips/mt7621/${IB_PREFIX}.tar.zst"
-          aria2c -x 8 -s 8 --timeout=20 --connect-timeout=15 --max-tries=3 -o "${IB_PREFIX}.tar.zst" "$PRIMARY"
+          REL_PATH="releases/${LATEST_2305}/targets/ramips/mt7621/${IB_PREFIX}.tar.zst"
+
+          MIRRORS="https://downloads.openwrt.org/${REL_PATH} https://archive.openwrt.org/${REL_PATH} https://mirrors.tuna.tsinghua.edu.cn/openwrt/${REL_PATH}"
+          DOWNLOADED=0
+          for URL in $MIRRORS; do
+            echo "Trying mirror: $URL"
+            if aria2c -x 4 -s 4 --timeout=25 --connect-timeout=15 --max-tries=4 --retry-wait=5 -o "${IB_PREFIX}.tar.zst" "$URL"; then
+              DOWNLOADED=1
+              break
+            fi
+            rm -f "${IB_PREFIX}.tar.zst" "${IB_PREFIX}.tar.zst.aria2"
+          done
+
+          [ "$DOWNLOADED" -eq 1 ]
           tar --zstd -xf "${IB_PREFIX}.tar.zst"
 
       - name: Fetch PassWall2 (trimmed overlay), Xray (UPX-packed), tcping & Vantage theme
