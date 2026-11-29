@@ -1,4 +1,4 @@
-name: Build Mi Router 4A Gigabit OpenWrt 24.10
+name: Build Mi Router 4A Gigabit OpenWrt 24.10 (PassWall1 + Xray v1.8.24)
 
 on:
   workflow_dispatch:
@@ -39,46 +39,51 @@ jobs:
           [ "$DOWNLOADED" -eq 1 ]
           tar --zstd -xf "${IB_PREFIX}.tar.zst"
 
-      - name: Fetch PassWall2 (trimmed for VLESS), UPX Xray & Vantage theme
+      - name: Fetch PassWall 1 (trimmed), Xray v1.8.24 (UPX-packed) & Vantage theme
         run: |
           set -e
           IB_ABS="${GITHUB_WORKSPACE}/openwrt-imagebuilder-${OPENWRT_VER}-ramips-mt7621.Linux-x86_64"
-          mkdir -p "${IB_ABS}/packages" "${IB_ABS}/files" /tmp/pw2_extract /tmp/xray_repack /tmp/vantage_extract
+          mkdir -p "${IB_ABS}/packages" "${IB_ABS}/files" /tmp/pw1_extract /tmp/xray_build /tmp/vantage_extract
           PW_BASE="https://master.dl.sourceforge.net/project/openwrt-passwall-build/releases/packages-24.10/mipsel_24kc"
 
-          # 1. Fetch passwall2/Packages.gz and extract trimmed luci-app-passwall2 into files/
-          curl -sfL --retry 4 --retry-all-errors --retry-delay 2 "${PW_BASE}/passwall2/Packages.gz" -o /tmp/pw2_Packages.gz
-          PW2_INDEX=$(zcat /tmp/pw2_Packages.gz | tr -d '\r')
-          PW2_IPK=$(echo "$PW2_INDEX" | grep -E "^Filename: .*luci-app-passwall2_.*\.ipk$" | head -n 1 | awk '{print $2}')
-          echo "PassWall2 IPK: $PW2_IPK"
-          [ -n "$PW2_IPK" ]
-          curl -fL --retry 5 --retry-all-errors --retry-delay 3 -o /tmp/pw2_extract/pw2.ipk "${PW_BASE}/passwall2/${PW2_IPK}"
+          # 1. Fetch passwall_luci/Packages.gz and extract trimmed luci-app-passwall into files/
+          curl -sfL --retry 4 --retry-all-errors --retry-delay 2 "${PW_BASE}/passwall_luci/Packages.gz" -o /tmp/pw1_Packages.gz
+          PW1_INDEX=$(zcat /tmp/pw1_Packages.gz | tr -d '\r')
+          PW1_IPK=$(echo "$PW1_INDEX" | grep -E "^Filename: .*luci-app-passwall_.*\.ipk$" | head -n 1 | awk '{print $2}')
+          echo "PassWall 1 IPK: $PW1_IPK"
+          [ -n "$PW1_IPK" ]
+          curl -fL --retry 5 --retry-all-errors --retry-delay 3 -o /tmp/pw1_extract/pw1.ipk "${PW_BASE}/passwall_luci/${PW1_IPK}"
           (
-            cd /tmp/pw2_extract
-            tar -xzf pw2.ipk 2>/dev/null || ar x pw2.ipk
+            cd /tmp/pw1_extract
+            tar -xzf pw1.ipk 2>/dev/null || ar x pw1.ipk
             tar -xf data.tar.* -C "${IB_ABS}/files/"
-            # Trim non-English translations, server daemon, and unused non-Xray protocol helpers
-            rm -f "${IB_ABS}/files/usr/lib/lua/luci/i18n/passwall2."*.lmo
-            rm -f "${IB_ABS}/files/etc/init.d/passwall2_server"
-            find "${IB_ABS}/files/usr/share/passwall2" -maxdepth 1 -type f \
-              \( -name "*singbox*" -o -name "*hysteria*" -o -name "*tuic*" -o -name "*naive*" -o -name "*brook*" -o -name "*trojan*" -o -name "*shadowsocks*" \) \
+            # Remove non-English translations, server script, and unused non-Xray helpers
+            rm -f "${IB_ABS}/files/usr/lib/lua/luci/i18n/passwall."*.lmo
+            rm -f "${IB_ABS}/files/etc/init.d/passwall_server"
+            find "${IB_ABS}/files/usr/share/passwall" -maxdepth 1 -type f \
+              \( -name "*singbox*" -o -name "*hysteria*" -o -name "*tuic*" -o -name "*naive*" -o -name "*brook*" -o -name "*trojan*" -o -name "*shadowsocks*" -o -name "*chinadns*" \) \
               -delete 2>/dev/null || true
           )
 
-          # 2. Fetch passwall_packages/Packages.gz for xray-core and UPX-pack binary
+          # 2. Fetch xray-core metadata from feed, replace binary with UPX-packed Xray v1.8.24 (supports VLESS httpupgrade)
           curl -sfL --retry 4 --retry-all-errors --retry-delay 2 "${PW_BASE}/passwall_packages/Packages.gz" -o /tmp/pwp_Packages.gz
           PWP_INDEX=$(zcat /tmp/pwp_Packages.gz | tr -d '\r')
           XRAY_IPK=$(echo "$PWP_INDEX" | grep -E "^Filename: .*xray-core_.*\.ipk$" | head -n 1 | awk '{print $2}')
-          echo "Xray IPK: $XRAY_IPK"
+          echo "Target Xray IPK wrapper: $XRAY_IPK"
           [ -n "$XRAY_IPK" ]
-          curl -fL --retry 5 --retry-all-errors --retry-delay 3 -o /tmp/xray_repack/orig.ipk "${PW_BASE}/passwall_packages/${XRAY_IPK}"
+          curl -fL --retry 5 --retry-all-errors --retry-delay 3 -o /tmp/xray_build/orig.ipk "${PW_BASE}/passwall_packages/${XRAY_IPK}"
+          curl -fL --retry 5 --retry-all-errors --retry-delay 3 -o /tmp/xray_build/xray18.zip "https://github.com/XTLS/Xray-core/releases/download/v1.8.24/Xray-linux-mips32le.zip"
           (
-            cd /tmp/xray_repack
-            mkdir -p extract data_dir control_dir
+            cd /tmp/xray_build
+            mkdir -p extract data_dir control_dir bin_extract
             tar -xzf orig.ipk -C extract 2>/dev/null || (cd extract && ar x ../orig.ipk)
             tar -xf extract/data.tar.* -C data_dir
             tar -xf extract/control.tar.* -C control_dir
+            unzip -q xray18.zip -d bin_extract
+            cp -f bin_extract/xray data_dir/usr/bin/xray
+            chmod +x data_dir/usr/bin/xray
             upx -9 --lzma data_dir/usr/bin/xray
+            ls -lh data_dir/usr/bin/xray
             tar -czf data.tar.gz -C data_dir .
             tar -czf control.tar.gz -C control_dir .
             echo "2.0" > debian-binary
@@ -98,7 +103,7 @@ jobs:
             )
           fi
 
-      - name: Add open Wi-Fi, PassWall2 init, Vantage theme, LZ4 ZRAM & BBR first-boot script
+      - name: Add open Wi-Fi, PassWall 1 init, Vantage theme, LZ4 ZRAM & BBR first-boot script
         run: |
           IB_DIR="openwrt-imagebuilder-${OPENWRT_VER}-ramips-mt7621.Linux-x86_64"
           mkdir -p "${IB_DIR}/files/etc/uci-defaults"
@@ -117,10 +122,10 @@ jobs:
           uci commit wireless
           wifi reload
 
-          # Register PassWall2 init script and clear LuCI cache
-          if [ -f /etc/init.d/passwall2 ]; then
-              chmod +x /etc/init.d/passwall2
-              /etc/init.d/passwall2 enable
+          # Register PassWall 1 init script and clear LuCI cache
+          if [ -f /etc/init.d/passwall ]; then
+              chmod +x /etc/init.d/passwall
+              /etc/init.d/passwall enable
           fi
           rm -rf /tmp/luci-indexcache /tmp/luci-modulecache
 
@@ -131,7 +136,7 @@ jobs:
               uci commit luci
           fi
 
-          # Configure ZRAM with 64MB LZ4 compression (prevents OOM with Xray)
+          # Configure ZRAM with 64MB LZ4 compression (prevents OOM on 128MB RAM)
           uci set system.@system[0].zram_comp_algo='lz4'
           uci set system.@system[0].zram_size_mb='64'
           uci commit system
@@ -145,7 +150,7 @@ jobs:
           EOF
           chmod +x "${IB_DIR}/files/etc/uci-defaults/99-custom-init"
 
-      - name: Build lean nftables-native firmware image (PassWall2 + VLESS)
+      - name: Build lean nftables-native firmware image (PassWall 1 + Xray v1.8.24)
         run: |
           cd "openwrt-imagebuilder-${OPENWRT_VER}-ramips-mt7621.Linux-x86_64"
           make image PROFILE="xiaomi_mi-router-4a-gigabit" \
@@ -156,5 +161,5 @@ jobs:
       - name: Upload firmware artifact
         uses: actions/upload-artifact@v4
         with:
-          name: mi-router-4a-gigabit-24.10-passwall2-vless
+          name: mi-router-4a-gigabit-24.10-passwall1-xray18
           path: openwrt-imagebuilder-${{ env.OPENWRT_VER }}-ramips-mt7621.Linux-x86_64/bin/targets/ramips/mt7621/*sysupgrade.bin
